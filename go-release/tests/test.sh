@@ -362,5 +362,45 @@ check "cleanup deletes key files and the keychain" '[ $rc -eq 0 ] && [ ! -e "$W/
 ( env RUNNER_TEMP="$W" bash "$A/cleanup.sh" ) > "$W/log" 2>&1; rc=$?
 check "cleanup succeeds when nothing was set up" '[ $rc -eq 0 ]'
 
+echo "== darwin-tests"
+# A _darwin file decides which packages the script tests; on this Linux CI the
+# fixture's failing test is an untagged _test.go beside it, so go test really
+# builds and runs it here (a _darwin_test.go would compile only on macOS).
+dt="$W/dt"
+newmod() {
+  rm -rf "$dt"; mkdir -p "$dt"
+  printf 'module example.com/dt\n\ngo 1.22\n' > "$dt/go.mod"
+  printf 'package dt\n' > "$dt/dt.go"
+}
+commitmod() { ( cd "$dt" && git init -q && git add -A && git -c user.email=t@t -c user.name=t commit -qm fixture ); }
+newmod; mkdir -p "$dt/plat" "$dt/plat/sub" "$dt/testdata/x" "$dt/vendor/v"
+printf 'package plat\n' > "$dt/plat/plat_darwin.go"
+printf 'package plat\n' > "$dt/plat/plat_darwin_arm64.go"
+printf 'package plat\n\nimport "testing"\n\nfunc TestPlat(t *testing.T) { t.Log("plat ran") }\n' > "$dt/plat/plat_test.go"
+printf 'package sub\n\nimport "testing"\n\nfunc TestSub(t *testing.T) { t.Fatal("sub must not run") }\n' > "$dt/plat/sub/sub_test.go"
+printf 'package x\n\nthis is not go\n' > "$dt/testdata/x/x_darwin.go"
+printf 'package v\n\nthis is not go\n' > "$dt/vendor/v/v_darwin.go"
+printf 'package plat\n' > "$dt/plat/untracked_darwin.go"
+commitmod; printf 'package nope\n' > "$dt/untracked_darwin.go"
+( cd "$dt" && bash "$A/darwin-tests.sh" ) > "$W/log" 2>&1; rc=$?
+check "darwin-tests: a passing darwin package exits 0" '[ $rc -eq 0 ]'
+check "darwin-tests: tests each darwin package once, not its subpackages" '[ "$(grep -c "go test.*plat" "$W/log")" -eq 1 ] && grep -q "ok .*example.com/dt/plat" "$W/log" && ! grep -q "plat/sub" "$W/log"'
+check "darwin-tests: testdata, vendor and untracked files are left out" '! grep -qE "testdata|vendor|nope" "$W/log"'
+check "darwin-tests: says when it is not testing on macOS" 'grep -q "::warning::" "$W/log"'
+printf 'package plat\n\nimport "testing"\n\nfunc TestBroken(t *testing.T) { t.Fatal("broken") }\n' > "$dt/plat/broken_test.go"
+( cd "$dt" && git add -A && git -c user.email=t@t -c user.name=t commit -qm broken )
+( cd "$dt" && bash "$A/darwin-tests.sh" ) > "$W/log" 2>&1; rc=$?
+check "darwin-tests: a failing test in a darwin package exits non-zero" '[ $rc -ne 0 ] && grep -q "broken" "$W/log"'
+newmod; mkdir -p "$dt/tagged"
+printf 'package tagged\n' > "$dt/tagged/t_darwin.go"; printf 'package tagged\n' > "$dt/tagged/t.go"
+printf '//go:build mytag\n\npackage tagged\n\nimport "testing"\n\nfunc TestTagged(t *testing.T) { t.Fatal("tagged ran") }\n' > "$dt/tagged/t_test.go"
+commitmod
+( cd "$dt" && bash "$A/darwin-tests.sh" ) > "$W/log" 2>&1; rc=$?
+( cd "$dt" && BUILD_TAGS=mytag bash "$A/darwin-tests.sh" ) > "$W/log2" 2>&1; rc2=$?
+check "darwin-tests: build-tags reach go test" '[ $rc -eq 0 ] && [ $rc2 -ne 0 ] && grep -q "tagged ran" "$W/log2"'
+newmod; commitmod
+( cd "$dt" && bash "$A/darwin-tests.sh" ) > "$W/log" 2>&1; rc=$?
+check "darwin-tests: no darwin files exits 0 and says so" '[ $rc -eq 0 ] && grep -q "no tracked \*_darwin\*.go files" "$W/log"'
+
 echo; echo "passed $pass, failed $failn"
 [ "$failn" -eq 0 ]

@@ -1,6 +1,7 @@
 name: Go release
 description: >-
-  Builds a Go tool's binaries for darwin/linux x arm64/amd64 with its version
+  Runs go test on every package holding a tracked *_darwin*.go file (a failure
+  stops the release before signing), then builds a Go tool's binaries for darwin/linux x arm64/amd64 with its version
   stamped, signs and notarizes the macOS binaries, checks the stamp on the
   native binary, packages tarballs with .sha256 files and checksums.txt,
   creates or updates the GitHub release (unless github-release is false), and publishes the tarballs and extra
@@ -133,6 +134,11 @@ runs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ inputs.go-version-file }}
+    - name: Test the packages with *_darwin*.go files
+      shell: bash
+      env:
+        BUILD_TAGS: ${{ inputs.build-tags }}
+      run: bash "$GITHUB_ACTION_PATH/darwin-tests.sh"
     - name: Import the Developer ID certificate
       if: inputs.sign == 'true'
       shell: bash

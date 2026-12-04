@@ -4,6 +4,7 @@ Releases a `.tools` Go binary: build every target with the version stamped, sign
 
 | Step | What it guarantees |
 |---|---|
+| darwin tests | `go test` on each package holding a tracked `*_darwin*.go` file (`./dir`, not its subpackages; `testdata/` and `vendor/` left out; `build-tags` passed as `-tags`), run before signing, so tests that build only on macOS run on the release's Mac. **A failing test stops the release** before anything is signed or published. No such file: it says so and passes. |
 | sign | Developer ID, hardened runtime, secure timestamp. **Missing certificate = the release fails**, never ships unsigned. |
 | build | `dist/<name>_<os>_<arch>/<name>`, `CGO_ENABLED=0 -trimpath -ldflags "-s -w <yours>"` |
 | stamp check | each binary in `stamp-check` must print exactly `<name> <version> (<commit>, <date>)`. Only listed binaries are ever run. |
@@ -28,10 +29,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ inputs.tag }}" }
       - id: rel
-        uses: subaud-tools/tools-actions/release-version@v0.19.0
+        uses: subaud-tools/tools-actions/release-version@v0.20.0
         with: { mode: version-file, dispatch-tag: "${{ inputs.tag }}" }
       - if: steps.rel.outputs.skip != 'true'
-        uses: subaud-tools/tools-actions/go-release@v0.19.0
+        uses: subaud-tools/tools-actions/go-release@v0.20.0
         with:
           binaries: |
             kempt=./cmd/kempt
