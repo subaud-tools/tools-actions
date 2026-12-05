@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subaud-tools/tools-actions/cfn-check@v0.20.0
+      - uses: subaud-tools/tools-actions/cfn-check@v0.21.0
         with:
           template: contrib/cloudformation/stack.yaml
 ```
@@ -48,15 +48,16 @@ template does not declare is skipped.
   including a trailing wildcard such as `ec2:Describe*`;
 - an action on the short list in `family.guard`, each of which the
   [AWS Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
-  shows with no resource type: `acm:RequestCertificate`, and CloudFront's
+  shows with no required resource type: `acm:RequestCertificate`, CloudFront's
   `CreateDistribution`, `CreateKeyGroup`, `CreatePublicKey`, `CreateVpcOrigin`,
-  `DeleteKeyGroup`, `DeletePublicKey` and `UpdateKeyGroup`.
+  `DeleteKeyGroup`, `DeletePublicKey` and `UpdateKeyGroup`, and
+  `cloudwatch:PutMetricData` (narrow it with the `cloudwatch:namespace` condition).
 
 So a statement that mixes reads and writes on `"*"` fails: split it, keep the
 reads on `"*"`, and give each other action its resources (or conditions on
 tags). To add an action to the list, find it on its service's page in the
-reference and add it only if its "Resource types" cell is empty, with a comment
-naming the page.
+reference and add it only if its "Resource types" cell is empty or lists only optional types
+(none marked `*`) that an ordinary call doesn't name, with a comment naming the page.
 
 The rule reads the inline policies of roles, users and groups, and the document
 of `AWS::IAM::Policy`, `ManagedPolicy`, `RolePolicy`, `UserPolicy` and

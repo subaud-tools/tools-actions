@@ -59,7 +59,12 @@ let no_resource_actions = [
   'cloudfront:CreateVpcOrigin',
   'cloudfront:DeleteKeyGroup',
   'cloudfront:DeletePublicKey',
-  'cloudfront:UpdateKeyGroup'
+  'cloudfront:UpdateKeyGroup',
+  # https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html
+  # PutMetricData: its only resource type, dataset, is optional (no *); an
+  # ordinary metric names none, so only "*" authorizes it. Narrow it with the
+  # cloudwatch:namespace condition key instead.
+  'cloudwatch:PutMetricData'
 ]
 
 # Every level of these queries is filtered to what is there to read. A query
