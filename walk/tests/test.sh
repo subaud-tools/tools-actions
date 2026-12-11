@@ -164,7 +164,7 @@ fresh
 tool cast 'echo "{\"workspaces\":[],\"sessions\":[]}"'
 run check_session
 rc=$?
-[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: cast lists no session subaud-start/start' "$W/out" &&
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: cast lists no session subaud-start/start' "$W/out" && [ -s "$W/ev/session-diag.txt" ] &&
   ok "no session stops the walk at check_session" || fail "no session (rc=$rc): $(cat "$W/out")"
 
 fresh

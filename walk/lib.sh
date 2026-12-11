@@ -428,7 +428,10 @@ const [file, name] = process.argv.slice(1);
 const s = (JSON.parse(require("fs").readFileSync(file, "utf8")).sessions || []).find((x) => x.name === name);
 if (!s) process.exit(1);
 console.log(s.socket || "");
-' "$list" "$WALK_SESSION")" || step_fail check_session "cast lists no session $WALK_SESSION"
+' "$list" "$WALK_SESSION")" || {
+    session_diag
+    step_fail check_session "cast lists no session $WALK_SESSION (session-diag.txt)"
+  }
   pane="$WALK_EVIDENCE/session-pane.txt"
   # cast names a socket by its tmux label (cast-<workspace>), or by its path.
   case "$socket" in */*) sock_flag=-S ;; *) sock_flag=-L ;; esac
@@ -454,6 +457,40 @@ console.log(s.socket || "");
   done
   printf '%s\n' "$agent" >"$WALK_EVIDENCE/agent-process.txt"
   step_ok check_session "cast lists $WALK_SESSION, its pane shows \"$WALK_PROMPT\" typed, and $WALK_AGENT runs under it (pid $(printf '%s' "$agent" | awk '{print $1}'))"
+}
+
+# session_diag: why cast lists no session, kept in session-diag.txt: tmux's
+# sockets and their sessions, the processes (from /proc when there is no
+# ps), and cast's logs.
+session_diag() {
+  {
+    sockdir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+    printf '$ ls -la %s\n' "$sockdir"
+    ls -la "$sockdir" 2>&1 || true
+    for s in "$sockdir"/*; do
+      [ -S "$s" ] || continue
+      printf '$ tmux -S %s list-sessions\n' "$s"
+      tmux -S "$s" list-sessions 2>&1 || true
+    done
+    printf '$ processes\n'
+    if command -v ps >/dev/null 2>&1; then
+      ps -A -o pid=,ppid=,args= 2>&1 || true
+    else
+      for d in /proc/[0-9]*; do
+        [ -r "$d/cmdline" ] || continue
+        printf '%s %s\n' "${d#/proc/}" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"
+      done
+    fi
+    cdir="$(walk_state_dir)/cast"
+    printf "\$ find %s -ls\\n" "$cdir"
+    find "$cdir" -ls 2>&1 | head -n 80 || true
+    for f in "$cdir"/*.log "$cdir"/*/*.log; do
+      [ -f "$f" ] || continue
+      printf '$ tail -n 60 %s\n' "$f"
+      tail -n 60 "$f" 2>&1 || true
+    done
+  } >"$WALK_EVIDENCE/session-diag.txt" 2>&1
+  cat "$WALK_EVIDENCE/session-diag.txt"
 }
 
 # agent_under <ps-file> <agent> <pane-pids>: the first process line (pid
