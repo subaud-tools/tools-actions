@@ -237,9 +237,44 @@ run_setup_line() {
   printf '$ curl -fsSL %s | sh -s --\n' "$WALK_SETUP_URL"
   rc=0
   curl -fsSL "$WALK_SETUP_URL" | sh -s -- || rc=$?
-  [ "$rc" = 0 ] || step_fail run_setup_line "the setup line exited $rc (what it said last is just above, in the terminal video)"
+  if [ "$rc" != 0 ]; then
+    walk_after_setup_failed
+    step_fail run_setup_line "the setup line exited $rc (what it said last is just above, in the terminal video)"
+  fi
   walk_login_env
   step_ok run_setup_line "curl -fsSL $WALK_SETUP_URL | sh -s -- ran to the end"
+}
+
+# walk_after_setup_failed: what the machine looked like when the line
+# stopped, for finding why: setup.sh runs under set -e, so a command it
+# doesn't check can end it with no message. Kept in after-setup.txt.
+walk_after_setup_failed() {
+  walk_login_env
+  {
+    for t in kempt cast; do
+      printf '$ command -v %s\n' "$t"
+      command -v "$t" || true
+    done
+    if command -v cast >/dev/null 2>&1; then
+      printf '$ cast serve --stop\n'
+      rc=0
+      walk_run "$WALK_EVIDENCE/.diag" cast serve --stop || rc=$?
+      cat "$WALK_EVIDENCE/.diag"
+      printf '(exit %s)\n$ cast serve --no-open\n' "$rc"
+      rc=0
+      walk_run "$WALK_EVIDENCE/.diag" cast serve --no-open || rc=$?
+      cat "$WALK_EVIDENCE/.diag"
+      printf '(exit %s)\n' "$rc"
+      rm -f "$WALK_EVIDENCE/.diag"
+    fi
+    printf '$ ls ~/.local/state/cast/live\n'
+    ls -la "$(walk_state_dir)/cast/live" 2>&1 || true
+    if command -v launchctl >/dev/null 2>&1; then
+      printf '$ launchctl list | grep tools.\n'
+      launchctl list 2>&1 | grep 'tools\.' || true
+    fi
+  } >"$WALK_EVIDENCE/after-setup.txt" 2>&1
+  cat "$WALK_EVIDENCE/after-setup.txt"
 }
 
 # check_kempt: kempt doctor reports nothing wrong.

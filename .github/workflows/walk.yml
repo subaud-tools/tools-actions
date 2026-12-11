@@ -101,10 +101,15 @@ jobs:
           bin/asciinema --version
           bin/agg --version
           npm install --silent --no-save --no-audit --no-fund --ignore-scripts --prefix "$WALK_TOOLS_DIR/node" "playwright-core@${PLAYWRIGHT_CORE_VERSION}"
+          # Playwright records page video with its own ffmpeg build; kept out
+          # of the person's home. Chrome itself is the runner's.
+          export PLAYWRIGHT_BROWSERS_PATH="$WALK_TOOLS_DIR/ms-playwright"
+          node "$WALK_TOOLS_DIR/node/node_modules/playwright-core/cli.js" install ffmpeg
           {
             echo "WALK_ASCIINEMA=$WALK_TOOLS_DIR/bin/asciinema"
             echo "WALK_AGG=$WALK_TOOLS_DIR/bin/agg"
             echo "WALK_PLAYWRIGHT=$WALK_TOOLS_DIR/node/node_modules/playwright-core/index.mjs"
+            echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
           } >> "$GITHUB_ENV"
 
       - name: Walk

@@ -49,6 +49,16 @@ function pageURL(tool) {
 
 mkdirSync(outDir, { recursive: true });
 rmSync(join(outDir, 'failed.txt'), { force: true });
+// Anything that stops the script itself (Chrome won't start, video can't be
+// recorded) still leaves its one line for the walk.
+const stopped = (e) => {
+  const line = `pages.mjs stopped: ${String((e && e.message) || e).split('\n')[0]}`;
+  console.error(String((e && e.stack) || e));
+  writeFileSync(join(outDir, 'failed.txt'), line + '\n');
+  process.exit(1);
+};
+process.on('uncaughtException', stopped);
+process.on('unhandledRejection', stopped);
 const browser = await chromium.launch({
   headless: true,
   ...(process.env.WALK_CHROME ? { executablePath: process.env.WALK_CHROME } : { channel: 'chrome' }),
