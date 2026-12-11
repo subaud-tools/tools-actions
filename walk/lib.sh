@@ -175,6 +175,10 @@ walk_state_dir() {
 #   of everything a job runs), osascript and bash. Chrome's first launch
 #   shows its first-run dialog, which holds every AppleEvent until the person
 #   clicks Start; the walk writes the "First Run" file that click leaves.
+#   And GitHub's image installs Chrome with Homebrew, so its first launch
+#   asks "Google Chrome is an app downloaded from the Internet. Are you sure
+#   you want to open it?", which also holds every AppleEvent; the walk
+#   removes the quarantine mark that the person's Open click removes.
 stock_machine() {
   case "$(uname -s)" in
     Linux)
@@ -204,10 +208,15 @@ stock_machine() {
       if ! { mkdir -p "$chrome_dir" && : >"$chrome_dir/First Run"; }; then
         step_fail stock_machine "could not write Chrome's First Run file"
       fi
+      if [ -d "/Applications/Google Chrome.app" ]; then
+        # shellcheck disable=SC2024  # the log is the walk's, written as the walk
+        sudo -n xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" >>"$WALK_EVIDENCE/tcc.log" 2>&1 ||
+          step_fail stock_machine "could not clear Google Chrome's quarantine mark (tcc.log)"
+      fi
       if [ "$allowed" -gt 0 ]; then
-        step_ok stock_machine "allowed the runner to control Google Chrome by AppleScript and passed Chrome's first-run dialog, as a person clicks OK and Start"
+        step_ok stock_machine "allowed the runner to control Google Chrome by AppleScript, and passed Gatekeeper's question and Chrome's first-run dialog, as a person clicks OK, Open and Start"
       else
-        step_ok stock_machine "passed Chrome's first-run dialog, but could not allow the runner to control Chrome (tcc.log): cast's window may not open"
+        step_ok stock_machine "passed Gatekeeper's question and Chrome's first-run dialog, but could not allow the runner to control Chrome (tcc.log): cast's window may not open"
       fi
       ;;
     *) step_ok stock_machine "nothing of the runner image's to set aside" ;;
