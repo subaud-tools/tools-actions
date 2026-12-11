@@ -139,6 +139,11 @@ jobs:
           # as the other walks meet no sudo password. Its home is a folder of
           # the runner's; the walk's scripts and recorders are mounted
           # read-only at the same paths, the evidence read-write.
+          # And the locale: a stock WSL Ubuntu ships /etc/default/locale
+          # with LANG=C.UTF-8, which every login there gets (pam_env); the
+          # image has no LANG at all, and docker exec makes no login, so the
+          # walk's exec gets it as a WSL terminal does. (Without it tmux's
+          # output isn't UTF-8 and cast lists no session.)
           mkdir -p "$WALK_HOME" "$WALK_EVIDENCE"
           src="$PWD/.walk-src"
           docker run -d --init --name walk --network host \
@@ -154,11 +159,12 @@ jobs:
             useradd -M -d /home/person -s /bin/bash -u "$1" -g "$2" person
             cp -a /etc/skel/. /home/person/
             chown -R "$1:$2" /home/person
+            echo "LANG=C.UTF-8" > /etc/default/locale
             echo "person ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/person
             chmod 440 /etc/sudoers.d/person' sh "$uid" "$gid"
           rc=0
           docker exec -u person -w /home/person \
-            -e HOME=/home/person -e USER=person -e LOGNAME=person -e SHELL=/bin/bash \
+            -e HOME=/home/person -e USER=person -e LOGNAME=person -e SHELL=/bin/bash -e LANG=C.UTF-8 \
             -e PATH="$WALK_TOOLS_DIR/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
             -e WALK_EVIDENCE -e WALK_PERSON -e WALK_SYSTEM -e WALK_ASCIINEMA -e SUBAUD_TOKEN \
             walk sh "$src/walk/$PERSON.sh" || rc=$?

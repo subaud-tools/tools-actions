@@ -62,8 +62,10 @@ is covered by the virtual Mac walks (PART4), not here.
 On the `ubuntu-26.04` runner the workflow starts `ubuntu:26.04`, pinned by
 its index digest, with `docker run -d --init --network host`. It adds only
 what a stock WSL Ubuntu has that the image lacks: `curl`, `ca-certificates`,
-`sudo`, and a user `person` with the runner's uid and passwordless sudo (the
-other walks meet no sudo password either). There is no systemd and no
+`sudo`, a user `person` with the runner's uid and passwordless sudo (the
+other walks meet no sudo password either), and the locale WSL's logins get,
+`LANG=C.UTF-8` (`/etc/default/locale`, and on the walk's `docker exec`,
+which makes no login). There is no systemd and no
 xdg-open. The person's home is the runner's `$RUNNER_TEMP/walk-home`; the
 walk's scripts and the recorders are mounted read-only at their runner
 paths, the evidence folder read-write. node and asciinema, which the walk
