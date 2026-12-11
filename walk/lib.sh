@@ -249,15 +249,37 @@ run_setup_line() {
   # the copy in the evidence is the script that ran.
   curl -fsSL "$WALK_SETUP_URL" -o "$WALK_EVIDENCE/setup.sh" ||
     step_fail run_setup_line "could not fetch $WALK_SETUP_URL"
-  rc=0
-  sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
+  # Its output is kept too (setup-out.txt), for the failure's one line; its
+  # exit status comes back through a file, as a pipe keeps only tee's.
+  out="$WALK_EVIDENCE/setup-out.txt"
+  echo 0 >"$WALK_EVIDENCE/.setup-rc"
+  { sh -s -- <"$WALK_EVIDENCE/setup.sh" 2>&1 || echo $? >"$WALK_EVIDENCE/.setup-rc"; } | tee "$out"
+  rc="$(cat "$WALK_EVIDENCE/.setup-rc")"
+  rm -f "$WALK_EVIDENCE/.setup-rc"
   if [ "$rc" != 0 ]; then
-    setup_rc="$rc"
+    # The FAILED line, and the step's time in the video, come straight after
+    # the line's own words; the walk's checks follow under their own heading.
+    walk_record FAIL run_setup_line "$(setup_failed_line "$rc" "$out")"
+    printf "==> the walk's own checks after the failure:\n\n"
     walk_after_setup_failed
-    step_fail run_setup_line "the setup line exited $setup_rc (what it said last is just above, in the terminal video)"
+    exit 1
   fi
   walk_login_env
   step_ok run_setup_line "curl -fsSL $WALK_SETUP_URL | sh -s -- ran to the end"
+}
+
+# setup_failed_line <rc> <out-file>: the failed setup line's one line.
+# setup.sh's own errors begin "subaud setup: " (its fail()); any other last
+# line means it stopped without one (set -e ending it on an unchecked command).
+setup_failed_line() {
+  esc="$(printf '\033')"
+  cr="$(printf '\r')"
+  last="$(sed "s/${esc}\[[0-9;?]*[A-Za-z]//g; s/.*${cr}//" "$2" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 1)"
+  case "$last" in
+    "subaud setup: "*) printf 'the setup line failed with exit %s: %s' "$1" "$last" ;;
+    "") printf 'the setup line stopped with exit %s and no message; it printed nothing' "$1" ;;
+    *) printf 'the setup line stopped with exit %s and no message; its last line was: %s' "$1" "$last" ;;
+  esac
 }
 
 # walk_after_setup_failed: what the machine looked like when the line

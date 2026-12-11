@@ -190,6 +190,38 @@ rc=$?
 [ "$rc" = 1 ] && grep -q '^==> FAILED run_setup_line: could not fetch' "$W/out" &&
   ok "a failed fetch stops the walk at run_setup_line" || fail "fetch (rc=$rc): $(cat "$W/out")"
 
+# A failed line: the walk's after-failure checks run, against fakes of the
+# Mac's screencapture, osascript, security and launchctl (never the real ones).
+failing_line() {
+  fresh
+  printf '%s\n' "$1" >"$W/site/setup.sh"
+  for t in screencapture osascript security launchctl; do tool "$t" 'echo "fake '"$t"'"'; done
+  WALK_SETUP_URL="file://$W/site/setup.sh" run run_setup_line
+}
+
+failing_line 'echo "48 applied, 0 failed, 0 blocked"; echo; false'
+rc=$?
+[ "$rc" = 1 ] &&
+  grep -qF '==> FAILED run_setup_line: the setup line stopped with exit 1 and no message; its last line was: 48 applied, 0 failed, 0 blocked' "$W/out" &&
+  grep -q '^FAIL	run_setup_line	.*no message; its last line was: 48 applied' "$W/ev/steps.tsv" &&
+  ok "a line that stops with no message of its own says so, quoting its last line" || fail "silent stop (rc=$rc): $(cat "$W/out")"
+
+# The order on the terminal: the line's words, the FAILED line, then the walk's
+# checks under their own heading.
+at() { grep -nF "$1" "$W/out" | head -n 1 | cut -d: -f1; }
+l_said="$(at '48 applied')"; l_failed="$(at '==> FAILED run_setup_line')"
+l_head="$(at "==> the walk's own checks after the failure:")"; l_diag="$(at '$ command -v kempt')"
+[ -n "$l_said" ] && [ -n "$l_failed" ] && [ -n "$l_head" ] && [ -n "$l_diag" ] &&
+  [ "$l_said" -lt "$l_failed" ] && [ "$l_failed" -lt "$l_head" ] && [ "$l_head" -lt "$l_diag" ] &&
+  ok "the FAILED line follows the line's own words, before the walk's checks and their heading" ||
+  fail "order (said=$l_said failed=$l_failed heading=$l_head checks=$l_diag): $(cat "$W/out")"
+
+failing_line 'echo "installing"; echo "subaud setup: that key was not accepted" >&2; exit 1'
+rc=$?
+[ "$rc" = 1 ] &&
+  grep -qF '==> FAILED run_setup_line: the setup line failed with exit 1: subaud setup: that key was not accepted' "$W/out" &&
+  ok "a line that fails with an error of setup.sh's own quotes that error" || fail "setup error (rc=$rc): $(cat "$W/out")"
+
 echo "video_time and the summary"
 fresh
 cat >"$W/ev/terminal.cast" <<'EOF'
