@@ -67,7 +67,7 @@ const browser = await chromium.launch({
 
 const results = [];
 for (const tool of tools) {
-  const r = { tool, ok: false, url: '', status: 0, title: '', text: '', errors: [], why: '' };
+  const r = { tool, ok: false, url: '', status: 0, title: '', text: '', errors: [], refused: [], why: '' };
   const videoDir = join(outDir, `.video-${tool}`);
   const ctx = await browser.newContext({
     viewport: { width: W, height: H },
@@ -75,6 +75,15 @@ for (const tool of tools) {
   });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => r.errors.push(String(e)));
+  // A request the page's own server refuses is something the person sees
+  // broken on the page (muster's bar says "404 page not found").
+  page.on('response', (resp) => {
+    if (resp.status() < 400) return;
+    try {
+      const u = new URL(resp.url());
+      r.refused.push(`${resp.status()} ${u.pathname}`);
+    } catch {}
+  });
   page.on('console', (m) => {
     if (m.type() === 'error') r.errors.push(`console: ${m.text()}`);
   });
@@ -103,16 +112,25 @@ for (const tool of tools) {
     } catch {}
   }
   rmSync(videoDir, { recursive: true, force: true });
-  writeFileSync(join(outDir, `${tool}.log`), r.errors.join('\n') + (r.errors.length ? '\n' : ''));
+  const log = [...r.refused.map((x) => `refused: ${x}`), ...r.errors];
+  writeFileSync(join(outDir, `${tool}.log`), log.join('\n') + (log.length ? '\n' : ''));
   // The url's token is the page's key: keep it out of the evidence.
   r.url = r.url.replace(/([?&]t=)[^&#]*/, '$1…');
   results.push(r);
   const first = r.text.split('\n')[0].slice(0, 80);
   console.log(r.ok ? `page ok: ${tool} (${r.title || 'no title'}): ${first}` : `page FAILED: ${r.why}`);
+  if (r.refused.length) console.log(`  ${tool}'s server refused ${r.refused.length} of its page's requests: ${[...new Set(r.refused)].join(', ')}`);
 }
 await browser.close();
 
 writeFileSync(join(outDir, 'pages.json'), JSON.stringify(results, null, 2) + '\n');
+// Pages that opened but whose server refused some of their requests: the
+// walk says so on its line without failing.
+const warned = results.filter((r) => r.ok && r.refused.length);
+writeFileSync(
+  join(outDir, 'warnings.txt'),
+  warned.map((r) => `${r.tool}'s page got ${[...new Set(r.refused)].join(', ')}`).join('; ') + (warned.length ? '\n' : ''),
+);
 const failed = results.find((r) => !r.ok);
 if (failed) {
   writeFileSync(join(outDir, 'failed.txt'), failed.why + '\n');

@@ -33,7 +33,7 @@ step's name.
 | `check_kempt` | `kempt doctor` reports nothing wrong. |
 | `check_tools` | Each core tool (kempt, cast, diazo, galley, muster, creel, billet) runs `<tool> version`, `<tool> login` says the machine is signed in (it exits 0 only when the machine keeps a token), and a new terminal's login shell finds it on PATH. cast and creel have no `login` command (tackle sends a word it doesn't know to cast's picker and creel's popup), so they are only checked to start; the sign-in is the machine's, which the others report. A tool command still running after 60 seconds is stopped and fails the step. |
 | `check_session` | `cast list --json` lists `subaud-start/start`, and its pane (or its agent's command line) says "Get me started with subaud.". |
-| `open_pages` | Each tool with a page (kempt, cast, diazo, galley, muster, billet) starts it with `<tool> serve --no-open`, and `pages.mjs` opens it in headless Chrome (`--use-mock-keychain --password-store=basic`): it answers, shows something, and is recorded at 1280 by 720 with a screenshot. creel has no page. |
+| `open_pages` | Each tool with a page (kempt, cast, diazo, galley, muster, billet) starts it with `<tool> serve --no-open`, and `pages.mjs` opens it in headless Chrome (`--use-mock-keychain --password-store=basic`): it answers, shows something, and is recorded at 1280 by 720 with a screenshot. A request of the page that its server refuses (4xx or 5xx) is named on the step's line and in `pages/<tool>.log`, without failing the walk. creel has no page. |
 
 What the checks can't see: `login` says the machine keeps a token, not that
 the access service still takes it; the setup line's connect step is what

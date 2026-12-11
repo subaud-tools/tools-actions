@@ -238,8 +238,9 @@ run_setup_line() {
   rc=0
   curl -fsSL "$WALK_SETUP_URL" | sh -s -- || rc=$?
   if [ "$rc" != 0 ]; then
+    setup_rc="$rc"
     walk_after_setup_failed
-    step_fail run_setup_line "the setup line exited $rc (what it said last is just above, in the terminal video)"
+    step_fail run_setup_line "the setup line exited $setup_rc (what it said last is just above, in the terminal video)"
   fi
   walk_login_env
   step_ok run_setup_line "curl -fsSL $WALK_SETUP_URL | sh -s -- ran to the end"
@@ -272,6 +273,17 @@ walk_after_setup_failed() {
     if command -v launchctl >/dev/null 2>&1; then
       printf '$ launchctl list | grep tools.\n'
       launchctl list 2>&1 | grep 'tools\.' || true
+    fi
+    if command -v screencapture >/dev/null 2>&1; then
+      # What is on the Mac's screen: a dialog holding Chrome shows here.
+      printf '$ screencapture screen.png\n'
+      screencapture -x "$WALK_EVIDENCE/screen.png" 2>&1 || true
+      printf '$ windows of Google Chrome (System Events)\n'
+      walk_run "$WALK_EVIDENCE/.diag" osascript -e 'tell application "System Events" to get {name, title of every window} of every process whose name contains "Chrome" or name contains "Keychain" or name contains "Security"' || true
+      cat "$WALK_EVIDENCE/.diag"
+      printf '$ security show-keychain-info login.keychain\n'
+      security show-keychain-info login.keychain 2>&1 || true
+      rm -f "$WALK_EVIDENCE/.diag"
     fi
   } >"$WALK_EVIDENCE/after-setup.txt" 2>&1
   cat "$WALK_EVIDENCE/after-setup.txt"
@@ -379,7 +391,8 @@ open_pages() {
   # shellcheck disable=SC2086  # one word per tool
   node "$WALK_LIB_DIR/pages.mjs" "$dir" $WALK_PAGES || rc=$?
   [ "$rc" = 0 ] || step_fail open_pages "$(cat "$dir/failed.txt" 2>/dev/null || echo "pages.mjs exited $rc")"
-  step_ok open_pages "$(printf '%s' "$WALK_PAGES" | sed 's/ /, /g'): each page opened and showed its first screen"
+  warned="$(cat "$dir/warnings.txt" 2>/dev/null)" || warned=""
+  step_ok open_pages "$(printf '%s' "$WALK_PAGES" | sed 's/ /, /g'): each page opened and showed its first screen${warned:+ (but $warned)}"
 }
 
 # ---- after the walk ------------------------------------------------------------
