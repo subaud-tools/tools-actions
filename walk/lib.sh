@@ -29,6 +29,9 @@
 #                   the person's PATH
 #   WALK_PLAYWRIGHT playwright-core's index.mjs, for pages.mjs
 #   WALK_CHROME     Chrome's executable (default: playwright's chrome channel)
+#   WALK_FROM       the updating person's releases, tool=version pairs
+#                   (default: each core tool's release before latest)
+#   WALK_API        the access service (default: https://api.subaud.tools)
 
 WALK_LIB_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 WALK_SELF="$WALK_LIB_DIR/$(basename -- "$0")"
@@ -70,6 +73,13 @@ WALK_OWN_REPO="${WALK_OWN_REPO:-${walk_tmp%/}/walk-own-kempt}"
 WALK_OWN_EDIT="- my own rule, added by hand"
 WALK_CLAUDE_INSTALL="${WALK_CLAUDE_INSTALL:-https://claude.ai/install.sh}"
 WALK_FIXTURES="${WALK_FIXTURES:-$WALK_LIB_DIR/fixtures}"
+# The updating person: the core tools kempt downloads (the starter's suite),
+# the access service that lists each one's releases and names its latest, and
+# the walk's from input (tool=version pairs; any tool left out takes its
+# release before latest).
+WALK_CORE="${WALK_CORE:-kempt muster galley cast scratch creel diazo billet}"
+WALK_API="${WALK_API:-https://api.subaud.tools}"
+WALK_FROM="${WALK_FROM:-}"
 export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_NODE WALK_TOOLS WALK_PAGES WALK_NO_LOGIN WALK_CMD_WAIT
 
 # ---- reporting -----------------------------------------------------------------
@@ -721,6 +731,242 @@ check_own_setup() {
   grep -qxF -- "$WALK_OWN_EDIT" "$HOME/.claude/CLAUDE.md" ||
     step_fail check_own_setup "$HOME/.claude/CLAUDE.md lost their own line \"$WALK_OWN_EDIT\""
   step_ok check_own_setup "kempt follows their repo with the starter as the layer subaud under it; ~/.config/own/aliases and ~/.claude/CLAUDE.md are still links into their checkout with their text, and their own line is kept"
+}
+
+# walk_token_file: where prepare_token left the test account's token, as
+# setup.sh and every tool read it.
+walk_token_file() {
+  case "${SUBAUD_HOME:-}" in
+    /*) printf '%s\n' "$SUBAUD_HOME/config/token" ;;
+    *) case "${XDG_CONFIG_HOME:-}" in /*) printf '%s\n' "$XDG_CONFIG_HOME/subaud/token" ;; *) printf '%s\n' "$HOME/.config/subaud/token" ;; esac ;;
+  esac
+}
+
+# walk_api_open: a private folder ($api_dir) for asking the access service,
+# its token in a curl config (auth), as kempt's installer keeps it: the token
+# never reaches a command line, the output or the evidence. walk_api_close
+# removes it.
+walk_api_open() {
+  tf="$(walk_token_file)"
+  [ -s "$tf" ] || return 1
+  api_dir="$(mktemp -d "${walk_tmp%/}/walk-api.XXXXXX")" || return 1
+  # A step that fails exits the walk: the folder goes with it.
+  trap 'rm -rf "$api_dir"' EXIT
+  chmod 700 "$api_dir" &&
+    (umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$(tr -d ' \t\r\n' <"$tf")" >"$api_dir/auth")
+}
+walk_api_close() {
+  rm -rf "${api_dir:?}"
+  trap - EXIT
+}
+
+# tool_product <tool>: the product a tool's downloads belong to (tackle's
+# cast, scratch and creel are tackle's).
+tool_product() {
+  case "$1" in cast | scratch | creel) echo tackle ;; *) echo "$1" ;; esac
+}
+
+# tool_versions <tool>: its released versions, oldest first, one a line, from
+# the access service's GET /versions/<tool>. Prints why not, and returns 1,
+# when the service doesn't list them.
+tool_versions() {
+  code="$(curl -sS -o "$api_dir/resp" -w '%{http_code}' -K "$api_dir/auth" "$WALK_API/versions/$1" 2>/dev/null)" || code=""
+  if [ "$code" != 200 ]; then
+    printf 'the access service answered %s to GET /versions/%s: %s' "${code:-nothing}" "$1" "$(head -c 200 "$api_dir/resp" 2>/dev/null)"
+    return 1
+  fi
+  "$WALK_NODE" -e '
+for (const v of JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).versions || []) console.log(v);
+' "$api_dir/resp"
+}
+
+# tool_latest <tool>: the release /dl/<tool>/latest names, read as kempt's
+# installer reads it: a signed link from POST /links, then the pointer. Prints
+# why not, and returns 1, when it can't.
+tool_latest() {
+  printf '{"product":"%s","path":"%s/latest"}' "$(tool_product "$1")" "$1" >"$api_dir/body"
+  code="$(curl -sS -o "$api_dir/resp" -w '%{http_code}' -K "$api_dir/auth" -H 'Content-Type: application/json' \
+    --data-binary @"$api_dir/body" "$WALK_API/links" 2>/dev/null)" || code=""
+  if [ "$code" != 200 ]; then
+    printf 'the access service answered %s to a link for %s/latest: %s' "${code:-nothing}" "$1" "$(head -c 200 "$api_dir/resp" 2>/dev/null)"
+    return 1
+  fi
+  url="$("$WALK_NODE" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).url || "")' "$api_dir/resp")"
+  (umask 077 && printf 'url = "%s"\n' "$(printf '%s' "$url" | sed 's/[\\"]/\\&/g')" >"$api_dir/get")
+  v="$(curl -fsSL -K "$api_dir/get" 2>/dev/null | tr -d ' \t\r\n')"
+  if [ -z "$v" ]; then
+    printf 'could not read %s/latest' "$1"
+    return 1
+  fi
+  printf '%s\n' "${v#v}"
+}
+
+# choose_version <tool> <latest> <listed>: the release the updating person
+# starts from: the one the walk's from input names for the tool, which must
+# be listed and not the latest; else the listed release just before latest.
+# Prints why not, and returns 1, when there is none.
+choose_version() {
+  want=""
+  for p in $(printf '%s' "$WALK_FROM" | tr ',' ' '); do
+    [ "${p%%=*}" != "$1" ] || want="${p#*=}"
+  done
+  shown="$(printf '%s' "$3" | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+  if [ -n "$want" ]; then
+    want="${want#v}"
+    printf '%s\n' "$3" | grep -qxF -- "$want" || {
+      printf "from names %s %s, which isn't a listed release of %s (listed: %s)" "$1" "$want" "$1" "${shown:-none}"
+      return 1
+    }
+    [ "$want" != "$2" ] || {
+      printf 'from names %s %s, its latest release: there is nothing to update from' "$1" "$want"
+      return 1
+    }
+    printf '%s\n' "$want"
+    return 0
+  fi
+  n="$(printf '%s\n' "$3" | grep -c .)" || n=0
+  if [ "$n" -le 1 ]; then
+    printf '%s has only one listed release (%s): there is no release before latest to update from' "$1" "${shown:-none}"
+    return 1
+  fi
+  prev="$(printf '%s\n' "$3" | awk -v l="$2" '$0 == l { print p; f = 1; exit } { p = $0 } END { exit !f }')" || {
+    printf "%s's latest release, %s, isn't among its listed releases (%s)" "$1" "$2" "$shown"
+    return 1
+  }
+  [ -n "$prev" ] || {
+    printf "%s's latest release, %s, is its oldest listed release (%s): there is none before it" "$1" "$2" "$shown"
+    return 1
+  }
+  printf '%s\n' "$prev"
+}
+
+# choose_previous: for each core tool, the release to start from
+# (choose_version) and its latest, asked of the access service, kept in
+# previous.tsv (tool, from, latest) for install_previous and check_updated.
+choose_previous() {
+  for p in $(printf '%s' "$WALK_FROM" | tr ',' ' '); do
+    case "$p" in
+      [a-z]*=[0-9]*) ;;
+      *) step_fail install_previous "from takes tool=version pairs; \"$p\" isn't one" ;;
+    esac
+    case " $WALK_CORE " in
+      *" ${p%%=*} "*) ;;
+      *) step_fail install_previous "from names ${p%%=*}, which isn't a core tool ($WALK_CORE)" ;;
+    esac
+  done
+  walk_api_open || step_fail install_previous "no token at $(walk_token_file) to ask the access service with"
+  prev_file="$WALK_EVIDENCE/previous.tsv"
+  : >"$prev_file"
+  for t in $WALK_CORE; do
+    latest="$(tool_latest "$t")" || step_fail install_previous "$latest"
+    listed="$(tool_versions "$t")" || step_fail install_previous "$listed"
+    v="$(choose_version "$t" "$latest" "$listed")" || step_fail install_previous "$v"
+    printf '%s\t%s\t%s\n' "$t" "$v" "$latest" >>"$prev_file"
+  done
+  walk_api_close
+}
+
+# previous_of <tool>: the release previous.tsv starts the tool from.
+previous_of() { awk -F'\t' -v t="$1" '$1 == t { print $2 }' "$WALK_EVIDENCE/previous.tsv"; }
+
+# apply_pinned: the starter's checkout with each core tool's download step
+# pinned to its previous.tsv release (version = "X.Y.Z", which with setup =
+# true takes that release's setup too), kempt apply -yes, then the checkout
+# put back (git checkout -- kempt.toml), so it is the starter's own file
+# again and the line's kempt update finds nothing of the walk's in it.
+apply_pinned() {
+  toml="$WALK_KEMPT_REPO/kempt.toml"
+  while IFS="$(printf '\t')" read -r t v _; do
+    if ! grep -qE "^[[:space:]]*tool = \"$t\"[[:space:]]*\$" "$toml"; then
+      git -C "$WALK_KEMPT_REPO" checkout -- kempt.toml
+      step_fail install_previous "the starter's kempt.toml at $(git -C "$WALK_KEMPT_REPO" rev-parse --short=12 HEAD) has no download step for $t"
+    fi
+    awk -v t="$t" -v v="$v" '
+      { print }
+      $0 ~ "^[[:space:]]*tool = \"" t "\"[[:space:]]*$" {
+        match($0, /^[[:space:]]*/)
+        printf "%sversion = \"%s\"\n", substr($0, 1, RLENGTH), v
+      }' "$toml" >"$toml.walk" && mv "$toml.walk" "$toml"
+  done <"$WALK_EVIDENCE/previous.tsv"
+  printf '$ git -C %s diff\n' "$WALK_KEMPT_REPO"
+  git -C "$WALK_KEMPT_REPO" --no-pager diff
+  printf '$ kempt apply -yes\n'
+  rc=0
+  kempt apply -yes || rc=$?
+  printf '$ git -C %s checkout -- kempt.toml\n' "$WALK_KEMPT_REPO"
+  git -C "$WALK_KEMPT_REPO" checkout -- kempt.toml ||
+    step_fail install_previous "could not put the starter's kempt.toml back"
+  [ "$rc" = 0 ] || step_fail install_previous "kempt apply with each core tool pinned to its previous release failed (above)"
+}
+
+# installed_version <tool>: the X.Y.Z `<tool> version` reports. Prints why
+# not, and returns 1, when it reports none.
+installed_version() {
+  vo="$WALK_EVIDENCE/.version-$1"
+  rc=0
+  walk_run "$vo" "$1" version || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf '%s version %s' "$1" "$(said "$rc" "$vo")"
+    rm -f "$vo"
+    return 1
+  fi
+  iv="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' "$vo" | head -n 1)"
+  last="$(last_line "$vo")"
+  rm -f "$vo"
+  [ -n "$iv" ] || {
+    printf '%s version names no version: %s' "$1" "$last"
+    return 1
+  }
+  printf '%s\n' "$iv"
+}
+
+# install_previous: someone updating from an older install: the
+# already-on-kempt machine with every core tool at an earlier release, signed
+# in. Each tool's release comes from choose_previous (the access service's
+# list; the walk's from input, or the release before latest). kempt's
+# installer at kempt's (KEMPT_VERSION), follow_starter, then apply_pinned.
+# Each tool must then report the release it was pinned to.
+install_previous() {
+  choose_previous
+  KEMPT_VERSION="$(previous_of kempt)"
+  export KEMPT_VERSION
+  follow_starter
+  unset KEMPT_VERSION
+  apply_pinned
+  held=""
+  while IFS="$(printf '\t')" read -r t v latest; do
+    now="$(installed_version "$t")" || step_fail install_previous "$now"
+    [ "$now" = "$v" ] || step_fail install_previous "$t reports $now after kempt apply, not the release it was pinned to, $v"
+    held="$held${held:+, }$t $v (latest $latest)"
+  done <"$WALK_EVIDENCE/previous.tsv"
+  step_ok install_previous "kempt follows the starter with every core tool at an earlier release: $held"
+}
+
+# check_updated: each core tool now reports a release other than the one
+# install_previous installed, and it is the release /dl/<tool>/latest names.
+# Every tool is checked; the step fails naming each that didn't move.
+check_updated() {
+  [ -s "$WALK_EVIDENCE/previous.tsv" ] || step_fail check_updated "install_previous left no previous.tsv"
+  walk_api_open || step_fail check_updated "no token at $(walk_token_file) to ask the access service with"
+  moved=""
+  bad=""
+  while IFS="$(printf '\t')" read -r t v _; do
+    latest="$(tool_latest "$t")" || step_fail check_updated "$latest"
+    now="$(installed_version "$t")" || {
+      bad="$bad${bad:+; }$now"
+      continue
+    }
+    if [ "$now" = "$v" ]; then
+      bad="$bad${bad:+; }$t is still at $v, the release it was installed at (latest is $latest)"
+    elif [ "$now" != "$latest" ]; then
+      bad="$bad${bad:+; }$t moved from $v to $now, not to its latest release $latest"
+    else
+      moved="$moved${moved:+, }$t $v -> $now"
+    fi
+  done <"$WALK_EVIDENCE/previous.tsv"
+  walk_api_close
+  [ -z "$bad" ] || step_fail check_updated "$bad"
+  step_ok check_updated "every core tool moved to its latest release: $moved"
 }
 
 # check_clean_path: before the line, the person's shell finds none of the
