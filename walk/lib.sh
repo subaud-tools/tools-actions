@@ -64,6 +64,7 @@ WALK_KEMPT_REPO="${WALK_KEMPT_REPO:-$HOME/.config/kempt/repo}"
 walk_tmp="${TMPDIR:-/tmp}"
 WALK_OWN_REPO="${WALK_OWN_REPO:-${walk_tmp%/}/walk-own-kempt}"
 WALK_OWN_EDIT="- my own rule, added by hand"
+WALK_CLAUDE_INSTALL="${WALK_CLAUDE_INSTALL:-https://claude.ai/install.sh}"
 WALK_FIXTURES="${WALK_FIXTURES:-$WALK_LIB_DIR/fixtures}"
 export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_TOOLS WALK_PAGES WALK_NO_LOGIN WALK_CMD_WAIT
 
@@ -622,9 +623,17 @@ follow_own_repo() {
       git -C "$WALK_OWN_REPO" add -A &&
       git -C "$WALK_OWN_REPO" -c user.name=walk -c user.email=walk@example.invalid commit -q -m "my setup"
   } || step_fail follow_own_repo "could not make $WALK_OWN_REPO a git repo"
+  # Someone who keeps their Claude Code rules in their repo has Claude Code:
+  # kempt links nothing into ~/.claude without it. Anthropic's installer, as
+  # setup.sh runs it.
+  printf '$ curl -fsSL %s | bash\n' "$WALK_CLAUDE_INSTALL"
+  curl -fsSL "$WALK_CLAUDE_INSTALL" -o "$WALK_EVIDENCE/claude-install.sh" ||
+    step_fail follow_own_repo "could not fetch $WALK_CLAUDE_INSTALL"
+  bash "$WALK_EVIDENCE/claude-install.sh" || step_fail follow_own_repo "Claude Code's installer failed (above)"
   install_kempt follow_own_repo
   printf '$ kempt init -yes -profile mine %s\n' "$WALK_OWN_REPO"
   kempt init -yes -profile mine "$WALK_OWN_REPO" || step_fail follow_own_repo "kempt init of their own repo failed (above)"
+  [ -L "$HOME/.claude/CLAUDE.md" ] || step_fail follow_own_repo "kempt init didn't link ~/.claude/CLAUDE.md into their checkout"
   printf '$ echo "%s" >> ~/.claude/CLAUDE.md\n' "$WALK_OWN_EDIT"
   printf '%s\n' "$WALK_OWN_EDIT" >>"$HOME/.claude/CLAUDE.md" || step_fail follow_own_repo "could not edit ~/.claude/CLAUDE.md"
   step_ok follow_own_repo "kempt follows their own repo ($WALK_OWN_REPO, profile mine), and they added a line of their own to ~/.claude/CLAUDE.md"
@@ -673,14 +682,35 @@ check_own_setup() {
   step_ok check_own_setup "kempt follows their repo with the starter as the layer subaud under it; ~/.config/own/aliases and ~/.claude/CLAUDE.md are still links into their checkout with their text, and their own line is kept"
 }
 
+# serve_entry_base <tool>: the address in a running page server's entry
+# (<state>/<tool>/live/serve.json), or nothing.
+serve_entry_base() {
+  f="$(walk_state_dir)/$1/live/serve.json"
+  [ -f "$f" ] || return 0
+  node -e '
+const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+const b = e.local || e.base || (e.url ? new URL(e.url).origin : "");
+console.log(b.replace(/\/+$/, ""));
+' "$f" 2>/dev/null || true
+}
+
 # check_addresses: each tool with a page, started as `<tool> serve` with no
 # --no-open (there is no xdg-open on WSL), prints its loopback address and
-# its server answers there.
+# its server answers there. A tool whose page is already served (as
+# open_pages finds it: the setup line or the agent's session started it) is
+# not started again: its entry's address is checked to answer.
 check_addresses() {
   dir="$WALK_EVIDENCE/pages"
   mkdir -p "$dir"
+  running=""
   for t in $WALK_PAGES; do
     command -v "$t" >/dev/null 2>&1 || step_fail check_addresses "$t isn't on PATH"
+    b="$(serve_entry_base "$t")"
+    if [ -n "$b" ]; then
+      running="$running $t"
+      printf '%s\n' "$b" >"$dir/$t-serve.log"
+      continue
+    fi
     printf '$ %s serve\n' "$t"
     nohup "$t" serve >"$dir/$t-serve.log" 2>&1 </dev/null &
   done
@@ -701,9 +731,12 @@ check_addresses() {
       [1-5][0-9][0-9]) ;;
       *) step_fail check_addresses "$t serve printed $addr, but nothing answers there" ;;
     esac
-    seen="$seen${seen:+, }$t $addr"
+    case " $running " in
+      *" $t "*) seen="$seen${seen:+, }$t $addr (already serving)" ;;
+      *) seen="$seen${seen:+, }$t $addr" ;;
+    esac
   done
-  step_ok check_addresses "$seen: each serve printed its address and answers there, with no browser to open"
+  step_ok check_addresses "$seen: each serve printed its address (or was already serving there) and answers there, with no browser to open"
 }
 
 # check_service_skipped: kempt plan names every service step it can't set up

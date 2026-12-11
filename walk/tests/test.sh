@@ -350,6 +350,15 @@ rc=$?
 [ "$rc" = 1 ] && grep -q '^==> FAILED check_addresses: alpha serve printed no http://127.0.0.1 address in 1s: alpha: xdg-open: not found' "$W/out" &&
   ok "a serve that printed no address fails naming the tool" || fail "no address (rc=$rc): $(cat "$W/out")"
 
+fresh
+mkdir -p "$W/home/.local/state/alpha/live"
+printf '{"url":"http://127.0.0.1:5555/?t=x"}' >"$W/home/.local/state/alpha/live/serve.json"
+tool alpha 'echo "waiting forever" >&2; sleep 30'
+tool curl 'printf 200'
+WALK_PAGES="alpha" WALK_PAGE_WAIT=1 run check_addresses &&
+  grep -q '^==> ok check_addresses: alpha http://127.0.0.1:5555 (already serving)' "$W/out" && ! grep -qF '$ alpha serve' "$W/out" &&
+  ok "a page already served isn't started again: its entry's address is checked" || fail "already serving: $(cat "$W/out")"
+
 echo "check_service_skipped"
 fresh
 tool kempt 'printf "package cast\n  ! service tools.cast.serve (systemd backend requires systemctl)\n0 changes, 3 ok, 0 skipped, 1 blocked\n"'
