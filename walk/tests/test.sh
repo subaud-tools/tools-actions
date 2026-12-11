@@ -367,6 +367,12 @@ run check_service_skipped &&
   ok "a blocked service with its reason passes" || fail "service reason: $(cat "$W/out")"
 
 fresh
+tool kempt 'printf "package tackle/setup/cast\n  - service (skipped: os != darwin)\n0 changes, 3 ok, 1 skipped, 0 blocked\n"'
+run check_service_skipped &&
+  grep -q '^==> ok check_service_skipped: kempt plan names each service it can.t set up, with why: - service (skipped: os != darwin)' "$W/out" &&
+  ok "a service skipped for another system, with its reason, passes" || fail "service skipped: $(cat "$W/out")"
+
+fresh
 tool kempt 'printf "0 changes, 40 ok, 0 skipped, 0 blocked\n"'
 run check_service_skipped &&
   grep -q '^==> ok check_service_skipped: no tool declares a service step for this machine' "$W/out" &&

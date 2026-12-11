@@ -748,14 +748,16 @@ check_service_skipped() {
   walk_run "$out" kempt plan || rc=$?
   cat "$out"
   [ "$rc" = 0 ] || step_fail check_service_skipped "kempt plan $(said "$rc" "$out")"
-  services="$(grep -E '^[[:space:]]+[^[:space:]]+ service [^[:space:]]' "$out" | grep -v '✓')" || services=""
+  # A service step's line: "  ! service <label> (why)", or "  - service
+  # (skipped: why)" for one declared for another system.
+  services="$(grep -E '^[[:space:]]+[^[:space:]]+ service( |$)' "$out" | grep -v '✓')" || services=""
   if [ -z "$services" ]; then
     step_ok check_service_skipped "no tool declares a service step for this machine, so kempt plan has none to skip"
     return 0
   fi
   printf '%s\n' "$services" | while IFS= read -r line; do
     case "$line" in
-      *"service "*" ("*")"*) ;;
+      *" service"*"("*")"*) ;;
       *) printf '%s\n' "$line" ;;
     esac
   done >"$WALK_EVIDENCE/.no-reason"
