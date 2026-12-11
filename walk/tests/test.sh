@@ -106,8 +106,21 @@ fresh
 tool alpha 'case "$1" in version) echo "alpha 1.0.0";; login) echo "This machine is not signed in." >&2; exit 1;; esac'
 WALK_TOOLS="alpha" run check_tools
 rc=$?
-[ "$rc" = 1 ] && grep -q "^==> FAILED check_tools: alpha login says this machine isn't signed in" "$W/out" &&
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_tools: alpha login, asked whether this machine is signed in, exited 1: This machine is not signed in." "$W/out" &&
   ok "a tool not signed in stops the walk naming it" || fail "not signed in (rc=$rc): $(cat "$W/out")"
+
+fresh
+tool alpha 'case "$1" in version) echo "alpha 1.0.0";; login) sleep 30;; esac'
+WALK_TOOLS="alpha" WALK_CMD_WAIT=2 run check_tools
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_tools: alpha login, asked whether this machine is signed in, still running after 2s, stopped" "$W/out" &&
+  ok "a tool that waits on a person is stopped and named, not left to hang the walk" || fail "hung tool (rc=$rc): $(cat "$W/out")"
+
+fresh
+tool alpha 'case "$1" in version) echo "alpha 1.0.0";; *) sleep 30;; esac'
+WALK_TOOLS="alpha" WALK_NO_LOGIN="alpha" run check_tools &&
+  grep -q '^==> ok check_tools: alpha 1.0.0 (no login command): each starts' "$W/out" &&
+  ok "a tool with no login command isn't asked" || fail "no login (rc=$?): $(cat "$W/out")"
 
 fresh
 WALK_TOOLS="gamma" run check_tools
@@ -120,7 +133,7 @@ tool alpha 'case "$1" in version) echo "alpha 1.0.0";; login) echo ok;; esac'
 rm -f "$W/home/.profile" "$W/home/.zprofile" "$W/home/.bash_profile"
 WALK_TOOLS="alpha" run check_tools
 rc=$?
-[ "$rc" = 1 ] && grep -q "^==> FAILED check_tools: a new terminal doesn't find alpha" "$W/out" &&
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_tools: a new terminal (.*) doesn't find alpha" "$W/out" &&
   ok "a tool a new terminal can't find stops the walk" || fail "login PATH (rc=$rc): $(cat "$W/out")"
 
 echo "check_session"

@@ -39,6 +39,12 @@ WALK_FFMPEG="${WALK_FFMPEG:-ffmpeg}"
 # that serve a page (creel has none: it is a masked popup).
 WALK_TOOLS="${WALK_TOOLS:-kempt cast diazo galley muster creel billet}"
 WALK_PAGES="${WALK_PAGES:-kempt cast diazo galley muster billet}"
+# Tools whose `login` isn't tools-common's: cast and creel (tackle) send any
+# word they don't know to their picker or popup, so `cast login` opens cast's
+# picker. Their sign-in is the machine's, which the other tools' login reports.
+WALK_NO_LOGIN="${WALK_NO_LOGIN:-cast creel}"
+# How long one tool command gets before the walk calls it hung.
+WALK_CMD_WAIT="${WALK_CMD_WAIT:-60}"
 # What setup.sh's last step opens.
 WALK_SESSION="subaud-start/start"
 WALK_PROMPT="Get me started with subaud."
@@ -48,7 +54,7 @@ WALK_SIZE="120x32"
 WALK_IDLE=5
 # How long a page server gets to write its entry.
 WALK_PAGE_WAIT="${WALK_PAGE_WAIT:-30}"
-export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_TOOLS WALK_PAGES
+export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_TOOLS WALK_PAGES WALK_NO_LOGIN WALK_CMD_WAIT
 
 # ---- reporting -----------------------------------------------------------------
 
@@ -75,6 +81,46 @@ step_ok() { walk_record ok "$1" "$2"; }
 step_fail() {
   walk_record FAIL "$1" "$2"
   exit 1
+}
+
+# walk_run <out-file> <command...>: runs command with no terminal input, its
+# output in out-file, stopping it after $WALK_CMD_WAIT seconds so a command
+# that waits on a person (a picker, a prompt) fails instead of hanging the
+# walk. Returns the command's status, 124 when it was stopped.
+walk_run() {
+  out_file="$1"
+  shift
+  "$@" >"$out_file" 2>&1 </dev/null &
+  pid=$!
+  (
+    n=0
+    while [ "$n" -lt "$WALK_CMD_WAIT" ] && kill -0 "$pid" 2>/dev/null; do
+      sleep 1
+      n=$((n + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      : >"$out_file.hung"
+      kill "$pid" 2>/dev/null
+    fi
+  ) >/dev/null 2>&1 </dev/null &
+  dog=$!
+  rc=0
+  wait "$pid" || rc=$?
+  wait "$dog" 2>/dev/null || true
+  if [ -e "$out_file.hung" ]; then
+    rm -f "$out_file.hung"
+    return 124
+  fi
+  return "$rc"
+}
+
+# said <rc> <file>: how a command ended, for a failure's one line.
+said() {
+  if [ "$1" = 124 ]; then
+    printf 'still running after %ss, stopped' "$WALK_CMD_WAIT"
+  else
+    printf 'exited %s: %s' "$1" "$(last_line "$2")"
+  fi
 }
 
 # last_line <file>: its last non-empty line, for a failure's one line.
@@ -126,7 +172,9 @@ walk_state_dir() {
 #   and macOS asks the person to allow that once (they click OK). No one can
 #   click on a runner, so the walk allows it in TCC beforehand, as GitHub's
 #   image does for Safari: for the runner's agent (the responsible process
-#   of everything a job runs), osascript and bash.
+#   of everything a job runs), osascript and bash. Chrome's first launch
+#   shows its first-run dialog, which holds every AppleEvent until the person
+#   clicks Start; the walk writes the "First Run" file that click leaves.
 stock_machine() {
   case "$(uname -s)" in
     Linux)
@@ -152,10 +200,14 @@ stock_machine() {
       done
       sudo -n killall tccd >/dev/null 2>&1 || true
       killall tccd >/dev/null 2>&1 || true
+      chrome_dir="$HOME/Library/Application Support/Google/Chrome"
+      if ! { mkdir -p "$chrome_dir" && : >"$chrome_dir/First Run"; }; then
+        step_fail stock_machine "could not write Chrome's First Run file"
+      fi
       if [ "$allowed" -gt 0 ]; then
-        step_ok stock_machine "allowed the runner to control Google Chrome by AppleScript, as a person clicks OK when macOS asks"
+        step_ok stock_machine "allowed the runner to control Google Chrome by AppleScript and passed Chrome's first-run dialog, as a person clicks OK and Start"
       else
-        step_ok stock_machine "could not allow the runner to control Google Chrome (tcc.log): cast's window may not open"
+        step_ok stock_machine "passed Chrome's first-run dialog, but could not allow the runner to control Chrome (tcc.log): cast's window may not open"
       fi
       ;;
     *) step_ok stock_machine "nothing of the runner image's to set aside" ;;
@@ -195,35 +247,43 @@ check_kempt() {
   out="$WALK_EVIDENCE/kempt-doctor.txt"
   printf '$ kempt doctor\n'
   rc=0
-  kempt doctor >"$out" 2>&1 || rc=$?
+  walk_run "$out" kempt doctor || rc=$?
   cat "$out"
-  [ "$rc" = 0 ] || step_fail check_kempt "kempt doctor exited $rc: $(last_line "$out")"
+  [ "$rc" = 0 ] || step_fail check_kempt "kempt doctor $(said "$rc" "$out")"
   step_ok check_kempt "kempt doctor reports nothing wrong"
 }
 
 # check_tools: each core tool starts (version), says this machine is signed in
-# (login exits 0 only with a token), and a new terminal finds it on PATH.
+# (login exits 0 only with a token; not for $WALK_NO_LOGIN), and a new
+# terminal finds it on PATH.
 check_tools() {
   out="$WALK_EVIDENCE/tools.txt"
+  tmp="$WALK_EVIDENCE/.tool-out"
   : >"$out"
   seen=""
   for t in $WALK_TOOLS; do
     command -v "$t" >/dev/null 2>&1 || step_fail check_tools "$t isn't on PATH after the setup line"
-    printf '$ %s version && %s login\n' "$t" "$t"
+    printf '$ %s version\n' "$t"
     rc=0
-    "$t" version >"$out.tmp" 2>&1 || rc=$?
-    tee -a "$out" <"$out.tmp"
-    [ "$rc" = 0 ] || step_fail check_tools "$t version exited $rc: $(last_line "$out.tmp")"
-    v="$(head -n 1 "$out.tmp")"
-    rc=0
-    "$t" login >"$out.tmp" 2>&1 || rc=$?
-    tee -a "$out" <"$out.tmp"
-    [ "$rc" = 0 ] || step_fail check_tools "$t login says this machine isn't signed in: $(last_line "$out.tmp")"
+    walk_run "$tmp" "$t" version || rc=$?
+    tee -a "$out" <"$tmp"
+    [ "$rc" = 0 ] || step_fail check_tools "$t version $(said "$rc" "$tmp")"
+    v="$(head -n 1 "$tmp")"
+    case " $WALK_NO_LOGIN " in
+      *" $t "*) v="$v (no login command)" ;;
+      *)
+        printf '$ %s login\n' "$t"
+        rc=0
+        walk_run "$tmp" "$t" login || rc=$?
+        tee -a "$out" <"$tmp"
+        [ "$rc" = 0 ] || step_fail check_tools "$t login, asked whether this machine is signed in, $(said "$rc" "$tmp")"
+        ;;
+    esac
     walk_new_terminal "command -v $t" >>"$out" 2>&1 ||
       step_fail check_tools "a new terminal ($login_shell -l) doesn't find $t: the setup line's PATH lines didn't reach its login shell"
     seen="$seen${seen:+, }$v"
   done
-  rm -f "$out.tmp"
+  rm -f "$tmp"
   step_ok check_tools "$seen: each starts, says it is signed in, and a new terminal finds it"
 }
 
@@ -233,9 +293,9 @@ check_session() {
   list="$WALK_EVIDENCE/cast-list.json"
   printf '$ cast list --json\n'
   rc=0
-  cast list --json >"$list" 2>&1 || rc=$?
+  walk_run "$list" cast list --json || rc=$?
   cat "$list"
-  [ "$rc" = 0 ] || step_fail check_session "cast list --json exited $rc: $(last_line "$list")"
+  [ "$rc" = 0 ] || step_fail check_session "cast list --json $(said "$rc" "$list")"
   socket="$(node -e '
 const [file, name] = process.argv.slice(1);
 const s = (JSON.parse(require("fs").readFileSync(file, "utf8")).sessions || []).find((x) => x.name === name);
