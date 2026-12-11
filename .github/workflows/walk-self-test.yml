@@ -22,6 +22,10 @@ concurrency:
 
 jobs:
   new-to-kempt:
+    # Dependabot's pull requests get no Actions secrets, so without
+    # SUBAUD_TOKEN its bumps of walk.yml's actions would go red at
+    # prepare_token every time; the walk proves nothing there.
+    if: ${{ github.actor != 'dependabot[bot]' }}
     uses: ./.github/workflows/walk.yml
     with:
       person: new-to-kempt

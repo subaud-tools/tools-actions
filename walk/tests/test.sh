@@ -137,11 +137,28 @@ rc=$?
   ok "a tool a new terminal can't find stops the walk" || fail "login PATH (rc=$rc): $(cat "$W/out")"
 
 echo "check_session"
+# The fake tmux: list-panes names pane shell 100; capture-pane shows $PANE.
+# The fake ps lists $PROCS (pid ppid args).
+session() {
+  tool cast 'echo "{\"workspaces\":[\"subaud-start\"],\"sessions\":[{\"name\":\"subaud-start/start\",\"socket\":\"cast-subaud-start\"}]}"'
+  tool tmux 'case "$3" in list-panes) echo 100;; *) printf "%s\n" "$PANE";; esac'
+  tool ps 'printf "%s\n" "$PROCS"'
+}
+typed='runner@host:~/subaud-start$ '"'"'/home/runner/.local/bin/claude'"'"' '"'"'Get me started with subaud.'"'"
+
 fresh
-tool cast 'echo "{\"workspaces\":[\"subaud-start\"],\"sessions\":[{\"name\":\"subaud-start/start\",\"socket\":\"/tmp/s\"}]}"'
-tool tmux 'echo "$ claude \"Get me started with subaud.\""'
-run check_session && grep -q '^==> ok check_session: cast lists subaud-start/start, and its pane opened the agent' "$W/out" &&
-  ok "the session with the first prompt is one ok line" || fail "session ok: $(cat "$W/out")"
+session
+PANE="$typed" PROCS="$(printf '1 0 init\n100 1 -bash\n101 100 /home/runner/.local/bin/claude Get me started with subaud.')" \
+  run check_session && grep -q '^==> ok check_session: cast lists subaud-start/start, its pane shows .* typed, and claude runs under it (pid 101)' "$W/out" &&
+  ok "the typed line with claude running under the pane is one ok line" || fail "session ok: $(cat "$W/out")"
+
+fresh
+session
+PANE="$typed" PROCS="$(printf '1 0 init\n100 1 -bash\n200 1 /home/runner/.local/bin/claude Get me started with subaud.')" \
+  WALK_AGENT_WAIT=1 run check_session
+rc=$?
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: .*but no claude runs under its panes (100)' "$W/out" &&
+  ok "the typed line with no agent under the pane (one elsewhere doesn't count) stops the walk" || fail "no agent (rc=$rc): $(cat "$W/out")"
 
 fresh
 tool cast 'echo "{\"workspaces\":[],\"sessions\":[]}"'
@@ -151,12 +168,27 @@ rc=$?
   ok "no session stops the walk at check_session" || fail "no session (rc=$rc): $(cat "$W/out")"
 
 fresh
-tool cast 'echo "{\"sessions\":[{\"name\":\"subaud-start/start\",\"socket\":\"/tmp/s\"}]}"'
-tool tmux 'echo "$ "'
-run check_session
+session
+PANE='$ ' PROCS='100 1 -bash' run check_session
 rc=$?
-[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: cast lists subaud-start/start, but neither' "$W/out" &&
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: cast lists subaud-start/start, but its pane shows no' "$W/out" &&
   ok "a session without the first prompt stops the walk" || fail "no prompt (rc=$rc): $(cat "$W/out")"
+
+echo "run_setup_line"
+fresh
+mkdir -p "$W/site"
+printf 'echo "ran the saved copy with: $*"\n' >"$W/site/setup.sh"
+tool kempt 'exit 0'
+WALK_SETUP_URL="file://$W/site/setup.sh" run run_setup_line &&
+  grep -qF '$ curl -fsSL file://' "$W/out" && grep -qF 'ran the saved copy with: ' "$W/out" &&
+  cmp -s "$W/site/setup.sh" "$W/ev/setup.sh" &&
+  ok "the line is fetched to the evidence and that copy runs" || fail "setup line (rc=$?): $(cat "$W/out")"
+
+fresh
+WALK_SETUP_URL="file://$W/site/missing.sh" run run_setup_line
+rc=$?
+[ "$rc" = 1 ] && grep -q '^==> FAILED run_setup_line: could not fetch' "$W/out" &&
+  ok "a failed fetch stops the walk at run_setup_line" || fail "fetch (rc=$rc): $(cat "$W/out")"
 
 echo "video_time and the summary"
 fresh
@@ -178,15 +210,30 @@ grep -qF '### Walk: new-to-kempt on ubuntu' "$W/out" &&
   ok "the summary lists each step and where in the video the walk failed" || fail "summary: $(cat "$W/out")"
 
 echo "collect"
+# fake recorders: agg and ffmpeg write their output file, logging each call.
+fakes() {
+  tool agg 'echo "agg $*" >>"$HOME/rec.log"; for a; do last="$a"; done; : >"$last"'
+  tool ffmpeg 'echo "ffmpeg $*" >>"$HOME/rec.log"; for a; do last="$a"; done; : >"$last"'
+}
 fresh
+fakes
 printf 'ok\tprepare_token\t0\tthe token\n' >"$W/ev/steps.tsv"
-printf 'leaked sbt_SECRET here\n' >"$W/ev/oops.txt"
+mkdir -p "$W/ev/pages"
+printf '{"version":3}\n[0.1,"o","token sbt_SECRET"]\n' >"$W/ev/terminal.cast"
+printf 'token sbt_SECRET\n' >"$W/ev/terminal.txt"
+printf 'shows sbt_SECRET\n' >"$W/ev/pages/kempt.txt"
+: >"$W/ev/pages/kempt.webm"; : >"$W/ev/pages/kempt.png"
+printf 'clean\n' >"$W/ev/pages/diazo.txt"; : >"$W/ev/pages/diazo.webm"
 printf 'clean\n' >"$W/ev/fine.txt"
-SUBAUD_TOKEN=sbt_SECRET run collect
+SUBAUD_TOKEN=sbt_SECRET WALK_AGG=agg WALK_FFMPEG=ffmpeg run collect
 rc=$?
-[ "$rc" = 1 ] && [ ! -e "$W/ev/oops.txt" ] && [ -e "$W/ev/fine.txt" ] &&
-  grep -qF 'the token was found in 1 evidence file(s), removed' "$W/ev/summary.md" &&
-  ok "an evidence file holding the token is removed and collect fails" || fail "leak guard (rc=$rc): $(cat "$W/out")"
+[ "$rc" = 1 ] && [ ! -e "$W/ev/terminal.cast" ] && [ ! -e "$W/ev/terminal.mp4" ] &&
+  [ ! -e "$W/ev/pages/kempt.webm" ] && [ ! -e "$W/ev/pages/kempt.mp4" ] && [ ! -e "$W/ev/pages/kempt.png" ] &&
+  [ -e "$W/ev/pages/diazo.mp4" ] && [ -e "$W/ev/fine.txt" ] &&
+  ! grep -q 'terminal\|kempt' "$W/home/rec.log" &&
+  grep -qF 'no video was made of it' "$W/ev/summary.md" &&
+  ok "a recording holding the token is deleted before any video is made of it, and collect fails" ||
+  fail "leak guard (rc=$rc): $(cat "$W/out"; cat "$W/home/rec.log"; ls -R "$W/ev")"
 
 echo
 echo "$pass passed, $failn failed"

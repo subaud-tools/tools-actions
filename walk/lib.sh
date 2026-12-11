@@ -48,6 +48,8 @@ WALK_CMD_WAIT="${WALK_CMD_WAIT:-60}"
 # What setup.sh's last step opens.
 WALK_SESSION="subaud-start/start"
 WALK_PROMPT="Get me started with subaud."
+WALK_AGENT="${WALK_AGENT:-claude}"
+WALK_AGENT_WAIT="${WALK_AGENT_WAIT:-30}"
 # The terminal's size, and agg's idle time limit (the video skips longer
 # pauses, so a time in the walk maps to an earlier time in the video).
 WALK_SIZE="120x32"
@@ -238,14 +240,17 @@ prepare_token() {
   step_ok prepare_token "the test account's token is in $cfg/token (mode 600), where the setup line looks first"
 }
 
-# run_setup_line: the line the site gives, with no key, as a person pastes it.
-# A copy of the script it ran is kept as evidence.
+# run_setup_line: the line the site gives, with no key, as a person pastes it:
+# the script is fetched to the evidence folder, then that copy is run.
 run_setup_line() {
+  printf '$ curl -fsSL %s | sh -s --\n' "$WALK_SETUP_URL"
+  # Fetched once and run from the saved copy, as sh reads it from the pipe:
+  # a failed fetch then stops the step (a pipe into sh would hide it), and
+  # the copy in the evidence is the script that ran.
   curl -fsSL "$WALK_SETUP_URL" -o "$WALK_EVIDENCE/setup.sh" ||
     step_fail run_setup_line "could not fetch $WALK_SETUP_URL"
-  printf '$ curl -fsSL %s | sh -s --\n' "$WALK_SETUP_URL"
   rc=0
-  curl -fsSL "$WALK_SETUP_URL" | sh -s -- || rc=$?
+  sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
   if [ "$rc" != 0 ]; then
     setup_rc="$rc"
     walk_after_setup_failed
@@ -364,14 +369,51 @@ console.log(s.socket || "");
   printf '$ tmux %s %s capture-pane -p -t %s\n' "$sock_flag" "$socket" "$WALK_SESSION"
   tmux "$sock_flag" "$socket" capture-pane -p -J -S - -t "=$WALK_SESSION:" >"$pane" 2>&1 || true
   cat "$pane"
-  ps -A -o args= >"$WALK_EVIDENCE/processes.txt" 2>&1 || true
-  if grep -qF "$WALK_PROMPT" "$pane"; then
-    step_ok check_session "cast lists $WALK_SESSION, and its pane opened the agent on \"$WALK_PROMPT\""
-  elif grep -F "$WALK_PROMPT" "$WALK_EVIDENCE/processes.txt" | grep -qvF grep; then
-    step_ok check_session "cast lists $WALK_SESSION, and its agent runs on \"$WALK_PROMPT\""
-  else
-    step_fail check_session "cast lists $WALK_SESSION, but neither its pane nor its processes say \"$WALK_PROMPT\""
-  fi
+  grep -qF "$WALK_PROMPT" "$pane" ||
+    step_fail check_session "cast lists $WALK_SESSION, but its pane shows no \"$WALK_PROMPT\" typed"
+  # The typed line isn't enough: the agent must be running under one of the
+  # session's panes. It gets $WALK_AGENT_WAIT seconds to start.
+  procs="$WALK_EVIDENCE/processes.txt"
+  n=0
+  agent=""
+  while :; do
+    panes="$(tmux "$sock_flag" "$socket" list-panes -s -t "=$WALK_SESSION" -F '#{pane_pid}' 2>/dev/null)" || panes=""
+    ps -A -o pid=,ppid=,args= >"$procs" 2>&1 || true
+    agent="$(agent_under "$procs" "$WALK_AGENT" "$panes")" || agent=""
+    [ -z "$agent" ] || break
+    n=$((n + 1))
+    [ "$n" -le "$WALK_AGENT_WAIT" ] ||
+      step_fail check_session "cast lists $WALK_SESSION and its pane shows \"$WALK_PROMPT\" typed, but no $WALK_AGENT runs under its panes (${panes:-no panes}) after ${WALK_AGENT_WAIT}s"
+    sleep 1
+  done
+  printf '%s\n' "$agent" >"$WALK_EVIDENCE/agent-process.txt"
+  step_ok check_session "cast lists $WALK_SESSION, its pane shows \"$WALK_PROMPT\" typed, and $WALK_AGENT runs under it (pid $(printf '%s' "$agent" | awk '{print $1}'))"
+}
+
+# agent_under <ps-file> <agent> <pane-pids>: the first process line (pid
+# ppid args) whose command is the agent, among the descendants of the panes'
+# shells; nothing, and status 1, when none is.
+agent_under() {
+  file="$1"
+  name="$2"
+  roots="$(printf '%s' "$3" | tr '\n' ' ')"
+  [ -n "$roots" ] || return 1
+  awk -v name="$name" -v roots="$roots" '
+    { pid[NR] = $1; ppid[NR] = $2; line[NR] = $0
+      cmd = $3; sub(/.*\//, "", cmd); cmd_of[NR] = cmd }
+    END {
+      n = split(roots, r, " ")
+      for (i = 1; i <= n; i++) inside[r[i]] = 1
+      changed = 1
+      while (changed) {
+        changed = 0
+        for (j = 1; j <= NR; j++)
+          if ((ppid[j] in inside) && !(pid[j] in inside)) { inside[pid[j]] = 1; changed = 1 }
+      }
+      for (j = 1; j <= NR; j++)
+        if ((pid[j] in inside) && cmd_of[j] == name) { print line[j]; exit 0 }
+      exit 1
+    }' "$file"
 }
 
 # open_pages: each tool that has a page serves it. Starts each page server as
@@ -402,8 +444,7 @@ open_pages() {
   # shellcheck disable=SC2086  # one word per tool
   node "$WALK_LIB_DIR/pages.mjs" "$dir" $WALK_PAGES || rc=$?
   [ "$rc" = 0 ] || step_fail open_pages "$(cat "$dir/failed.txt" 2>/dev/null || echo "pages.mjs exited $rc")"
-  warned="$(cat "$dir/warnings.txt" 2>/dev/null)" || warned=""
-  step_ok open_pages "$(printf '%s' "$WALK_PAGES" | sed 's/ /, /g'): each page opened and showed its first screen${warned:+ (but $warned)}"
+  step_ok open_pages "$(printf '%s' "$WALK_PAGES" | sed 's/ /, /g'): each page opened, showed its first screen, and its server answered every request"
 }
 
 # ---- after the walk ------------------------------------------------------------
@@ -438,11 +479,36 @@ to_mp4() {
     -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' -c:v libx264 -preset veryfast -crf 26 "$2"
 }
 
-# collect: videos from the recordings, the summary, and a check that the
-# token reached no evidence file. Runs with or without a failed walk.
+# collect: checks every recording and log for the token, then makes videos
+# of the clean recordings, and writes the summary. Runs with or without a
+# failed walk. A recording that holds the token is deleted with every file
+# made from it, no video is made of it, and collect fails.
 collect() {
   ev="$WALK_EVIDENCE"
   problems=""
+  if [ -n "${SUBAUD_TOKEN:-}" ]; then
+    tf="$(mktemp)"
+    (umask 077 && printf '%s\n' "$SUBAUD_TOKEN" >"$tf")
+    leaked="$(grep -rlF -f "$tf" "$ev" 2>/dev/null || true)"
+    rm -f "$tf"
+    if [ -n "$leaked" ]; then
+      count="$(printf '%s\n' "$leaked" | wc -l | tr -d ' ')"
+      printf '%s\n' "$leaked" | while IFS= read -r f; do
+        case "$f" in
+          # The terminal: its recording and its text are one recording.
+          "$ev"/terminal.*) rm -f "$ev"/terminal.* ;;
+          # A page: its text, log, screenshot and video are one recording.
+          "$ev"/pages/*.txt | "$ev"/pages/*.log)
+            base="${f%.*}"
+            rm -f "$base.txt" "$base.log" "$base.png" "$base.webm" "$base.mp4"
+            ;;
+          *) rm -f "$f" ;;
+        esac
+      done
+      problems="${problems}- the token was found in ${count} evidence file(s): each, and every recording made with it, was deleted and no video was made of it\n"
+    fi
+  fi
+
   if [ -s "$ev/terminal.cast" ]; then
     if "$WALK_AGG" --quiet --no-loop --idle-time-limit "$WALK_IDLE" "$ev/terminal.cast" "$ev/terminal.gif" &&
       to_mp4 "$ev/terminal.gif" "$ev/terminal.mp4"; then
@@ -455,18 +521,6 @@ collect() {
     [ -f "$w" ] || continue
     if to_mp4 "$w" "${w%.webm}.mp4"; then rm -f "$w"; else problems="${problems}- could not make ${w##*/} an mp4\n"; fi
   done
-
-  # The token never belongs in the evidence; a file holding it is removed.
-  if [ -n "${SUBAUD_TOKEN:-}" ]; then
-    tf="$(mktemp)"
-    (umask 077 && printf '%s\n' "$SUBAUD_TOKEN" >"$tf")
-    leaked="$(grep -rlF -f "$tf" "$ev" 2>/dev/null || true)"
-    rm -f "$tf"
-    if [ -n "$leaked" ]; then
-      printf '%s\n' "$leaked" | while IFS= read -r f; do rm -f "$f"; done
-      problems="${problems}- the token was found in $(printf '%s\n' "$leaked" | wc -l | tr -d ' ') evidence file(s), removed\n"
-    fi
-  fi
 
   walk_summary "$problems" >"$ev/summary.md"
   cat "$ev/summary.md"

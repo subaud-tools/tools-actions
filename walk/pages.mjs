@@ -7,9 +7,11 @@
 // <state>/<tool>/live/serve.json (state: an absolute $XDG_STATE_HOME, else
 // ~/.local/state), whose url carries the page's first-load token. For each
 // tool it writes <out-dir>/<tool>.png, <tool>.webm and <tool>.log (the page's
-// errors), prints one line, and writes pages.json. A page that doesn't load,
-// answers an error or shows nothing fails; the first failure's line goes to
-// <out-dir>/failed.txt and the exit code is 1.
+// errors and refused requests) and <tool>.txt (the text it showed), prints one
+// line, and writes pages.json. A page that doesn't load, answers an error,
+// shows nothing, or whose own server refuses one of its requests (4xx, 5xx)
+// fails; every page is opened and recorded first, then each failure's line
+// goes to <out-dir>/failed.txt and the exit code is 1.
 //
 // playwright-core comes from $WALK_PLAYWRIGHT (its index.mjs) or the module
 // path; Chrome from $WALK_CHROME or playwright's chrome channel. Chrome takes
@@ -76,12 +78,14 @@ for (const tool of tools) {
   const page = await ctx.newPage();
   page.on('pageerror', (e) => r.errors.push(String(e)));
   // A request the page's own server refuses is something the person sees
-  // broken on the page (muster's bar says "404 page not found").
+  // broken on the page (muster's bar says "404 page not found"): it fails
+  // the page. Other origins' answers are not the tool's.
+  let origin = '';
   page.on('response', (resp) => {
     if (resp.status() < 400) return;
     try {
       const u = new URL(resp.url());
-      r.refused.push(`${resp.status()} ${u.pathname}`);
+      if (origin && u.origin === origin) r.refused.push(`${resp.status()} ${u.pathname}`);
     } catch {}
   });
   page.on('console', (m) => {
@@ -89,16 +93,21 @@ for (const tool of tools) {
   });
   try {
     r.url = pageURL(tool);
+    origin = new URL(r.url).origin;
     const resp = await page.goto(r.url, { waitUntil: 'load', timeout: LOAD_MS });
     r.status = resp ? resp.status() : 0;
     // Pages keep an event stream open, so the network never goes idle: give
     // the first screen a moment to draw instead.
     await page.waitForTimeout(SETTLE_MS);
     r.title = await page.title();
-    r.text = (await page.evaluate(() => (document.body ? document.body.innerText : ''))).trim().slice(0, 400);
+    const text = (await page.evaluate(() => (document.body ? document.body.innerText : ''))).trim();
+    // The whole text the page showed, for collect's token check.
+    writeFileSync(join(outDir, `${tool}.txt`), text + '\n');
+    r.text = text.slice(0, 400);
     await page.screenshot({ path: join(outDir, `${tool}.png`) });
     if (r.status >= 400) r.why = `${tool}'s page answered ${r.status}`;
     else if (!r.text) r.why = `${tool}'s page loaded but showed nothing`;
+    else if (r.refused.length) r.why = `${tool}'s page opened, but its server refused ${[...new Set(r.refused)].join(', ')}`;
     else r.ok = true;
   } catch (e) {
     r.why = `${tool}'s page didn't open: ${String(e.message || e).split('\n')[0]}`;
@@ -119,20 +128,13 @@ for (const tool of tools) {
   results.push(r);
   const first = r.text.split('\n')[0].slice(0, 80);
   console.log(r.ok ? `page ok: ${tool} (${r.title || 'no title'}): ${first}` : `page FAILED: ${r.why}`);
-  if (r.refused.length) console.log(`  ${tool}'s server refused ${r.refused.length} of its page's requests: ${[...new Set(r.refused)].join(', ')}`);
 }
 await browser.close();
 
 writeFileSync(join(outDir, 'pages.json'), JSON.stringify(results, null, 2) + '\n');
-// Pages that opened but whose server refused some of their requests: the
-// walk says so on its line without failing.
-const warned = results.filter((r) => r.ok && r.refused.length);
-writeFileSync(
-  join(outDir, 'warnings.txt'),
-  warned.map((r) => `${r.tool}'s page got ${[...new Set(r.refused)].join(', ')}`).join('; ') + (warned.length ? '\n' : ''),
-);
-const failed = results.find((r) => !r.ok);
-if (failed) {
-  writeFileSync(join(outDir, 'failed.txt'), failed.why + '\n');
+// Every page was opened and recorded before any failure is reported.
+const failed = results.filter((r) => !r.ok);
+if (failed.length) {
+  writeFileSync(join(outDir, 'failed.txt'), failed.map((r) => r.why).join('; ') + '\n');
   process.exit(1);
 }

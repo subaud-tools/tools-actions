@@ -29,11 +29,17 @@ step's name.
 |---|---|
 | `stock_machine` | Makes the runner look like a person's machine where GitHub's image differs in a way a person would see. Ubuntu: the image's `~/.bash_profile` (stock Ubuntu has none, so login shells read `~/.profile`, where the setup line writes the PATH) is moved into the evidence. macOS: the runner is allowed to control Google Chrome by AppleScript (TCC), standing in for the person clicking OK when macOS asks, since cast opens its window that way; Chrome's quarantine mark is cleared, standing in for the person clicking Open when Gatekeeper asks about an app downloaded from the Internet (the image installs Chrome with Homebrew); and Chrome's `First Run` file is written, standing in for the person clicking Start on Chrome's first-run dialog. Either dialog holds cast's AppleScript until it times out. Runs before the recording. |
 | `prepare_token` | `$SUBAUD_TOKEN` is written to `~/.config/subaud/token` (mode 600), where setup.sh's connect step looks before it asks for a key, then unset, so the tools read the file as a person's do. Runs before the recording. |
-| `run_setup_line` | `curl -fsSL https://subaud.tools/setup.sh \| sh -s --`, fetched live as a person copies it, runs to the end. A copy of the script is kept. |
+| `run_setup_line` | The line a person pastes, `curl -fsSL https://subaud.tools/setup.sh \| sh -s --`, runs to the end. The script is fetched live once into the evidence folder (a failed fetch fails the step, which a pipe into `sh` could hide), and that saved copy is what runs, read by `sh -s --` as from the pipe. |
 | `check_kempt` | `kempt doctor` reports nothing wrong. |
 | `check_tools` | Each core tool (kempt, cast, diazo, galley, muster, creel, billet) runs `<tool> version`, `<tool> login` says the machine is signed in (it exits 0 only when the machine keeps a token), and a new terminal's login shell finds it on PATH. cast and creel have no `login` command (tackle sends a word it doesn't know to cast's picker and creel's popup), so they are only checked to start; the sign-in is the machine's, which the others report. A tool command still running after 60 seconds is stopped and fails the step. |
-| `check_session` | `cast list --json` lists `subaud-start/start`, and its pane (or its agent's command line) says "Get me started with subaud.". |
-| `open_pages` | Each tool with a page (kempt, cast, diazo, galley, muster, billet) starts it with `<tool> serve --no-open`, and `pages.mjs` opens it in headless Chrome (`--use-mock-keychain --password-store=basic`): it answers, shows something, and is recorded at 1280 by 720 with a screenshot. A request of the page that its server refuses (4xx or 5xx) is named on the step's line and in `pages/<tool>.log`, without failing the walk. creel has no page. |
+| `check_session` | `cast list --json` lists `subaud-start/start`, its pane shows "Get me started with subaud." typed, and `claude` is running under one of the session's panes (it gets 30 seconds to start). The pane capture, the process list and the agent's process line are kept. |
+| `open_pages` | Each tool with a page (kempt, cast, diazo, galley, muster, billet) starts it with `<tool> serve --no-open`, and `pages.mjs` opens it in headless Chrome (`--use-mock-keychain --password-store=basic`): it answers, shows something, and is recorded at 1280 by 720 with a screenshot. A request of the page that its own server refuses (4xx or 5xx) fails the step, naming the tool and the request, since the person sees that page broken. Every page is opened and recorded before the step fails. creel has no page. |
+
+What the walk can't see on GitHub's machines: their images already have
+Homebrew, Google Chrome, node and git, and passwordless sudo. So a walk never
+runs setup.sh's Homebrew or Chrome installs and never meets a sudo password
+prompt (on Ubuntu, apt runs through `sudo -n`). A Mac straight out of the box
+is covered by the virtual Mac walks (PART4), not here.
 
 What the checks can't see: `login` says the machine keeps a token, not that
 the access service still takes it; the setup line's connect step is what
@@ -47,15 +53,17 @@ artifact `walk-<person>-<system>`, kept 30 days:
 
 - `terminal.mp4`: the whole walk's terminal (pauses over 5 seconds are
   shortened); `terminal.cast` (asciinema) and `terminal.txt` beside it.
-- `pages/<tool>.mp4` and `pages/<tool>.png`, `pages/<tool>.log` (page errors),
+- `pages/<tool>.mp4` and `pages/<tool>.png`, `pages/<tool>.log` (page errors and refused requests), `pages/<tool>.txt` (the text the page showed),
   `pages/pages.json`, and each page server's log.
 - `steps.tsv`, `summary.md`, `setup.sh` (the script the line ran),
-  `kempt-doctor.txt`, `tools.txt`, `cast-list.json`, `session-pane.txt`,
+  `kempt-doctor.txt`, `tools.txt`, `cast-list.json`, `session-pane.txt`, `agent-process.txt`,
   `processes.txt`.
 
 The summary, also on the run's page, lists each step's line, and for a failed
 walk the step and the time in `terminal.mp4` where it failed. `collect`
-removes any evidence file the token reached and fails the job if one did.
+checks every recording and log for the token before it makes any video: a
+recording that holds it is deleted with everything made from it, no video is
+made of it, and the job fails.
 
 ## How a repo calls it
 
