@@ -1,0 +1,177 @@
+name: Walk (reusable)
+
+# A walk plays one person setting up the subaud tools on a fresh GitHub
+# machine: the setup line from the site, then what that person would check,
+# up to the agent's session opening, with a video of the terminal and of each
+# tool's page. The scripts are walk/ in tools-actions, checked out at the
+# commit this workflow was called from, so a caller pinned to a release runs
+# that release's walk. See walk/README.md.
+#
+# One job per system. Each uploads its evidence folder as the artifact
+# walk-<person>-<system> (kept 30 days) and writes each step's line to the
+# run's summary, with the failed step and where in the terminal video it
+# failed.
+
+on:
+  workflow_call:
+    inputs:
+      person:
+        description: "The walk to run: a script walk/<person>.sh in tools-actions (new-to-kempt)"
+        required: true
+        type: string
+      systems:
+        description: 'JSON list of systems to walk on: "macos" (macos-26) and "ubuntu" (ubuntu-26.04)'
+        required: false
+        default: '["macos","ubuntu"]'
+        type: string
+    secrets:
+      SUBAUD_TOKEN:
+        description: "The walks' test account's machine token (the organization secret SUBAUD_TOKEN)"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # The recorders, release binaries checked against their sha256. Dependabot
+  # can't bump these: move each VERSION and its SHA256 together, by hand.
+  ASCIINEMA_VERSION: "3.2.1"
+  ASCIINEMA_SHA256_MACOS: "1f0c76da7855601df93e5dccdf69b7c683b81beff1411e38b3802de1f5fc7a1c"
+  ASCIINEMA_SHA256_UBUNTU: "1b405bbda565b33c3c4718de67fedc3535580603c0694b1ff3fb04f363430a20"
+  AGG_VERSION: "1.9.0"
+  AGG_SHA256_MACOS: "742b2b6230529b72f310acb835e9479496000f2eabc97b0993cabe1d7fe70171"
+  AGG_SHA256_UBUNTU: "f111e315cd71056b116302342553dd765b7297579ed511f111d0cedb442aeda6"
+  PLAYWRIGHT_CORE_VERSION: "1.65.2"
+
+jobs:
+  walk:
+    name: ${{ inputs.person }} on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.systems) }}
+    # Exact labels: an Apple silicon Mac, and x64 Linux.
+    runs-on: ${{ matrix.system == 'macos' && 'macos-26' || 'ubuntu-26.04' }}
+    timeout-minutes: 45
+    env:
+      PERSON: ${{ inputs.person }}
+      SYSTEM: ${{ matrix.system }}
+      WALK_PERSON: ${{ inputs.person }}
+      WALK_SYSTEM: ${{ matrix.system }}
+    steps:
+      - name: Check the inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$SYSTEM" in macos|ubuntu) ;; *) echo "::error::unknown system '$SYSTEM': macos or ubuntu"; exit 1 ;; esac
+          [[ "$PERSON" =~ ^[a-z0-9-]+$ ]] || { echo "::error::person must be a walk's name, like new-to-kempt"; exit 1; }
+          {
+            echo "WALK_EVIDENCE=$RUNNER_TEMP/walk-evidence"
+            echo "WALK_TOOLS_DIR=$RUNNER_TEMP/walk-tools"
+          } >> "$GITHUB_ENV"
+
+      # The walk's own scripts, from the commit this reusable workflow was
+      # called at (job.workflow_*; read through toJSON because actionlint
+      # doesn't know those properties yet).
+      - name: Check out the walk
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          path: .walk-src
+          persist-credentials: false
+
+      - name: Install the recorders
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f ".walk-src/walk/$PERSON.sh" || { echo "::error::no walk named $PERSON (walk/$PERSON.sh)"; exit 1; }
+          mkdir -p "$WALK_TOOLS_DIR/bin"
+          cd "$WALK_TOOLS_DIR"
+          if [ "$SYSTEM" = macos ]; then
+            triple=aarch64-apple-darwin; a_sha="$ASCIINEMA_SHA256_MACOS"; g_sha="$AGG_SHA256_MACOS"
+          else
+            triple=x86_64-unknown-linux-gnu; a_sha="$ASCIINEMA_SHA256_UBUNTU"; g_sha="$AGG_SHA256_UBUNTU"
+          fi
+          curl -fsSL -o bin/asciinema "https://github.com/asciinema/asciinema/releases/download/v${ASCIINEMA_VERSION}/asciinema-${triple}"
+          curl -fsSL -o bin/agg "https://github.com/asciinema/agg/releases/download/v${AGG_VERSION}/agg-${triple}"
+          echo "${a_sha}  bin/asciinema" | shasum -a 256 -c -
+          echo "${g_sha}  bin/agg" | shasum -a 256 -c -
+          chmod 755 bin/asciinema bin/agg
+          bin/asciinema --version
+          bin/agg --version
+          npm install --silent --no-save --no-audit --no-fund --ignore-scripts --prefix "$WALK_TOOLS_DIR/node" "playwright-core@${PLAYWRIGHT_CORE_VERSION}"
+          {
+            echo "WALK_ASCIINEMA=$WALK_TOOLS_DIR/bin/asciinema"
+            echo "WALK_AGG=$WALK_TOOLS_DIR/bin/agg"
+            echo "WALK_PLAYWRIGHT=$WALK_TOOLS_DIR/node/node_modules/playwright-core/index.mjs"
+          } >> "$GITHUB_ENV"
+
+      - name: Walk
+        shell: bash
+        timeout-minutes: 30
+        env:
+          SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$SUBAUD_TOKEN"
+          sh ".walk-src/walk/$PERSON.sh"
+
+      # ffmpeg comes after the walk, so the person's machine is as fresh as
+      # GitHub's image while the line runs.
+      - name: Install ffmpeg
+        if: ${{ always() }}
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+        run: |
+          set -euo pipefail
+          if [ "$SYSTEM" = macos ]; then
+            brew install --quiet ffmpeg
+          else
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg >/dev/null
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Collect the evidence
+        if: ${{ always() }}
+        shell: bash
+        env:
+          SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$SUBAUD_TOKEN"
+          mkdir -p "$WALK_EVIDENCE"
+          sh ".walk-src/walk/$PERSON.sh" collect
+
+      - name: Upload the evidence
+        id: upload
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: walk-${{ inputs.person }}-${{ matrix.system }}
+          path: ${{ runner.temp }}/walk-evidence
+          retention-days: 30
+          include-hidden-files: false
+          if-no-files-found: warn
+
+      - name: Summary
+        if: ${{ always() }}
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          set -euo pipefail
+          {
+            if [ -s "$WALK_EVIDENCE/summary.md" ]; then
+              cat "$WALK_EVIDENCE/summary.md"
+            else
+              printf '### Walk: %s on %s\n\nThe walk left no summary; see the job log.\n\n' "$PERSON" "$SYSTEM"
+            fi
+            if [ -n "${ARTIFACT_URL:-}" ]; then
+              printf 'Videos, screenshots and logs: [walk-%s-%s](%s) (terminal.mp4, pages/*.mp4).\n' "$PERSON" "$SYSTEM" "$ARTIFACT_URL"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

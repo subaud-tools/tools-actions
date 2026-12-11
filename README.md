@@ -46,6 +46,13 @@ release:
   images and `setup-python`/`setup-node` steps) — one exact version everywhere,
   test what ships.
 
+One reusable workflow runs shared tooling that is not an action:
+
+- [`walk`](walk/README.md): `.github/workflows/walk.yml` plays a new person
+  setting up the subaud tools on fresh GitHub macOS and Ubuntu runners, from
+  the setup line to the agent's session opening, with videos of the terminal
+  and each tool's page.
+
 Each action's README describes its inputs, outputs, and usage.
 
 ## Pinning
@@ -57,7 +64,7 @@ Callers must pin the action to an exact release tag, never a branch or
 - uses: subaud-tools/tools-actions/<action>@vX.Y.Z
 ```
 
-`<action>` is the directory name, e.g. `subaud-tools/tools-actions/fork-sync@v0.21.0`.
+`<action>` is the directory name, e.g. `subaud-tools/tools-actions/fork-sync@v0.22.0`.
 Floating references (`@main`, `@v1`, no tag at all) are not supported and
 must not be used.
 
