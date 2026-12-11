@@ -249,15 +249,69 @@ run_setup_line() {
   # the copy in the evidence is the script that ran.
   curl -fsSL "$WALK_SETUP_URL" -o "$WALK_EVIDENCE/setup.sh" ||
     step_fail run_setup_line "could not fetch $WALK_SETUP_URL"
+  # Its output goes straight to the terminal, as a person's does. For the
+  # failure's one line it is read back from the recording, which asciinema
+  # writes as it goes: the events written after this point.
+  cast="$WALK_EVIDENCE/terminal.cast"
+  from=0
+  [ ! -f "$cast" ] || from="$(wc -c <"$cast" | tr -d ' ')"
   rc=0
   sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
   if [ "$rc" != 0 ]; then
-    setup_rc="$rc"
+    # The FAILED line, and the step's time in the video, come straight after
+    # the line's own words; the walk's checks follow under their own heading.
+    out="$WALK_EVIDENCE/setup-out.txt"
+    sleep 1
+    cast_output_since "$cast" "$from" >"$out" 2>/dev/null || : >"$out"
+    walk_record FAIL run_setup_line "$(setup_failed_line "$rc" "$out")"
+    printf "==> the walk's own checks after the failure:\n\n"
     walk_after_setup_failed
-    step_fail run_setup_line "the setup line exited $setup_rc (what it said last is just above, in the terminal video)"
+    exit 1
   fi
   walk_login_env
   step_ok run_setup_line "curl -fsSL $WALK_SETUP_URL | sh -s -- ran to the end"
+}
+
+# cast_output_since <cast> <byte-offset>: the terminal output an asciinema
+# recording holds after the offset, as plain lines: escape sequences removed,
+# and a line redrawn after a carriage return keeps only its last drawing.
+# Prints nothing when the recording isn't there.
+cast_output_since() {
+  [ -f "$1" ] || return 0
+  node -e '
+const fs = require("fs");
+const [file, from] = process.argv.slice(1);
+const buf = fs.readFileSync(file);
+let text = buf.subarray(Math.min(Number(from) || 0, buf.length)).toString("utf8");
+if (Number(from) > 0 && buf[Number(from) - 1] !== 0x0a) text = text.slice(text.indexOf("\n") + 1);
+let out = "";
+for (const l of text.split("\n")) {
+  let e;
+  try { e = JSON.parse(l); } catch { continue; }
+  if (Array.isArray(e) && e[1] === "o" && typeof e[2] === "string") out += e[2];
+}
+out = out
+  .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")
+  .replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]/g, "")
+  .replace(/\x1b[()][0-9A-Za-z]/g, "")
+  .replace(/\x1b[@-_]/g, "")
+  .replace(/\r+\n/g, "\n")
+  .split("\n").map((l) => l.slice(l.lastIndexOf("\r") + 1)).join("\n");
+process.stdout.write(out);
+' "$1" "$2"
+}
+
+# setup_failed_line <rc> <out-file>: the failed setup line's one line, from
+# its output (cast_output_since). setup.sh's own errors begin "subaud setup: "
+# (its fail()); any other last line means it stopped without one (set -e
+# ending it on an unchecked command).
+setup_failed_line() {
+  last="$(grep -v '^[[:space:]]*$' "$2" 2>/dev/null | tail -n 1)"
+  case "$last" in
+    "subaud setup: "*) printf 'the setup line failed with exit %s: %s' "$1" "$last" ;;
+    "") printf 'the setup line stopped with exit %s and no message; it printed nothing' "$1" ;;
+    *) printf 'the setup line stopped with exit %s and no message; its last line was: %s' "$1" "$last" ;;
+  esac
 }
 
 # walk_after_setup_failed: what the machine looked like when the line
