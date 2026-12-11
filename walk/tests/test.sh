@@ -190,21 +190,37 @@ rc=$?
 [ "$rc" = 1 ] && grep -q '^==> FAILED run_setup_line: could not fetch' "$W/out" &&
   ok "a failed fetch stops the walk at run_setup_line" || fail "fetch (rc=$rc): $(cat "$W/out")"
 
-# A failed line: the walk's after-failure checks run, against fakes of the
-# Mac's screencapture, osascript, security and launchctl (never the real ones).
+# A failed line. The walk reads its words back from terminal.cast, which
+# asciinema writes as it goes; here the fake setup.sh prints each line and
+# appends it to the recording as asciinema would, after a recording that
+# already holds the walk's earlier output. The after-failure checks run
+# against fakes of the Mac's screencapture, osascript, security and launchctl
+# (never the real ones).
+# failing_line <setup.sh body> [no-cast]
 failing_line() {
   fresh
   printf '%s\n' "$1" >"$W/site/setup.sh"
   for t in screencapture osascript security launchctl; do tool "$t" 'echo "fake '"$t"'"'; done
+  if [ "${2:-}" != no-cast ]; then
+    printf '%s\n' '{"version":3,"term":{"cols":120,"rows":32}}' \
+      '[0.1,"o","==> ok prepare_token: earlier\r\n"]' >"$W/ev/terminal.cast"
+  fi
   WALK_SETUP_URL="file://$W/site/setup.sh" run run_setup_line
 }
+# say: in the fake setup.sh, prints $1 and appends $2 (its JSON form, as the
+# terminal received it) to the recording.
+say='say() { printf "%s\n" "$1"; printf "[0.1,\"o\",\"%s\"]\n" "$2" >>"$WALK_EVIDENCE/terminal.cast"; }'
 
-failing_line 'echo "48 applied, 0 failed, 0 blocked"; echo; false'
+failing_line "$say"'
+say "kempt: applying" "\u001b[1mkempt: applying\u001b[0m\r\n"
+say "48 applied, 0 failed, 0 blocked" "[1/48] tap\r[48/48] done\r\u001b[2K\u001b[32m48 applied, 0 failed, 0 blocked\u001b[0m\r\n\r\n"
+false'
 rc=$?
 [ "$rc" = 1 ] &&
   grep -qF '==> FAILED run_setup_line: the setup line stopped with exit 1 and no message; its last line was: 48 applied, 0 failed, 0 blocked' "$W/out" &&
   grep -q '^FAIL	run_setup_line	.*no message; its last line was: 48 applied' "$W/ev/steps.tsv" &&
-  ok "a line that stops with no message of its own says so, quoting its last line" || fail "silent stop (rc=$rc): $(cat "$W/out")"
+  ok "a line that stops with no message of its own says so, quoting its last line from the recording (escapes and redraws removed)" ||
+  fail "silent stop (rc=$rc): $(cat "$W/out")"
 
 # The order on the terminal: the line's words, the FAILED line, then the walk's
 # checks under their own heading.
@@ -216,11 +232,24 @@ l_head="$(at "==> the walk's own checks after the failure:")"; l_diag="$(at '$ c
   ok "the FAILED line follows the line's own words, before the walk's checks and their heading" ||
   fail "order (said=$l_said failed=$l_failed heading=$l_head checks=$l_diag): $(cat "$W/out")"
 
-failing_line 'echo "installing"; echo "subaud setup: that key was not accepted" >&2; exit 1'
+failing_line "$say"'
+say "installing" "installing\r\n"
+say "subaud setup: that key was not accepted" "subaud setup: that key was not accepted\r\n"
+exit 1'
 rc=$?
 [ "$rc" = 1 ] &&
   grep -qF '==> FAILED run_setup_line: the setup line failed with exit 1: subaud setup: that key was not accepted' "$W/out" &&
   ok "a line that fails with an error of setup.sh's own quotes that error" || fail "setup error (rc=$rc): $(cat "$W/out")"
+
+failing_line 'exit 1'
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED run_setup_line: the setup line stopped with exit 1 and no message; it printed nothing' "$W/out" &&
+  ok "a line that printed nothing says so, not the walk's earlier output" || fail "nothing printed (rc=$rc): $(cat "$W/out")"
+
+failing_line 'echo "words with no recording"; exit 3' no-cast
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED run_setup_line: the setup line stopped with exit 3 and no message; it printed nothing' "$W/out" &&
+  ok "with no recording, the line still fails at run_setup_line, naming its exit" || fail "no cast (rc=$rc): $(cat "$W/out")"
 
 echo "video_time and the summary"
 fresh
