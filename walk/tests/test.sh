@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# Tests for walk/lib.sh's steps and reporting, with fake tools on PATH and a
+# throwaway HOME: nothing here runs the setup line, a real tool or a browser.
+# The walk itself is proven by the walk-self-test workflow on GitHub's runners.
+#
+# Usage: test.sh   (exit 0 = all pass)
+# Fake tools and profile lines are single-quoted on purpose; each check is
+# `cond && ok || fail`, where ok never fails.
+# shellcheck disable=SC2016,SC2015
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+LIB="$(cd "$HERE/.." && pwd)/lib.sh"
+
+pass=0
+failn=0
+ok() { echo "  PASS $1"; pass=$((pass + 1)); }
+fail() { echo "  FAIL $1"; failn=$((failn + 1)); }
+
+W="$(mktemp -d)"
+trap 'rm -rf "$W"' EXIT
+
+# fresh: a new HOME with ~/.local/bin on a login shell's PATH, an evidence
+# folder, and a person script that runs one lib.sh function by name.
+fresh() {
+  rm -rf "${W:?}/home" "${W:?}/ev"
+  mkdir -p "$W/home/.local/bin" "$W/ev"
+  for f in .profile .zprofile .bash_profile; do
+    printf 'PATH="$HOME/.local/bin:$PATH"; export PATH\n' >"$W/home/$f"
+  done
+  cat >"$W/person.sh" <<EOF
+set -eu
+. "$LIB"
+"\$@"
+EOF
+}
+
+# tool <name> <script body>: a fake tool in the fresh HOME's ~/.local/bin.
+tool() {
+  printf '#!/bin/sh\n%s\n' "$2" >"$W/home/.local/bin/$1"
+  chmod +x "$W/home/.local/bin/$1"
+}
+
+# run <function> [args]: runs it as a walk step would, output in $W/out.
+# GitHub's runners set XDG_CONFIG_HOME and friends; the walk's tools follow
+# them, so the tests clear them to keep everything in the fresh HOME.
+run() {
+  env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME -u SUBAUD_HOME \
+    HOME="$W/home" WALK_EVIDENCE="$W/ev" PATH="$W/home/.local/bin:$PATH" \
+    sh "$W/person.sh" "$@" >"$W/out" 2>&1
+}
+
+echo "prepare_token"
+fresh
+SUBAUD_TOKEN=sbt_TEST run prepare_token
+rc=$?
+tokfile="$W/home/.config/subaud/token"
+if [ "$rc" = 0 ] && [ "$(cat "$tokfile")" = sbt_TEST ] && [ "$(stat -c %a "$tokfile" 2>/dev/null || stat -f %Lp "$tokfile")" = 600 ]; then
+  ok "writes the token to ~/.config/subaud/token, mode 600"
+else
+  fail "token file (rc=$rc): $(cat "$W/out")"
+fi
+grep -q '^ok	prepare_token	' "$W/ev/steps.tsv" && ok "records one ok line" || fail "steps.tsv: $(cat "$W/ev/steps.tsv")"
+grep -qF sbt_TEST "$W/out" && fail "prints the token" || ok "never prints the token"
+
+fresh
+SUBAUD_TOKEN='' run prepare_token
+rc=$?
+[ "$rc" = 1 ] && grep -q '^FAIL	prepare_token	.*SUBAUD_TOKEN is empty' "$W/ev/steps.tsv" &&
+  ok "an empty token stops the walk at prepare_token" || fail "empty token (rc=$rc): $(cat "$W/out")"
+
+echo "stock_machine"
+# Linux only: on a Mac, stock_machine writes macOS's TCC databases with sudo.
+if [ "$(uname -s)" = Linux ]; then
+  fresh
+  run stock_machine
+  rc=$?
+  [ "$rc" = 0 ] && [ ! -e "$W/home/.bash_profile" ] && [ -e "$W/ev/runner-bash_profile.txt" ] &&
+    ok "the runner image's ~/.bash_profile is set aside into the evidence" || fail "stock_machine (rc=$rc): $(cat "$W/out")"
+else
+  echo "  SKIP stock_machine (Linux only)"
+fi
+
+echo "check_kempt"
+fresh
+tool kempt 'echo "no findings"; exit 0'
+run check_kempt && grep -q '^==> ok check_kempt: kempt doctor reports nothing wrong' "$W/out" &&
+  ok "kempt doctor clean is one ok line" || fail "clean doctor: $(cat "$W/out")"
+
+fresh
+tool kempt 'echo "error: orphaned install foo"; exit 1'
+run check_kempt
+rc=$?
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_kempt: kempt doctor exited 1: error: orphaned install foo' "$W/out" &&
+  grep -q '^FAIL	check_kempt	' "$W/ev/steps.tsv" &&
+  ok "a doctor finding stops the walk naming check_kempt and the finding" || fail "doctor finding (rc=$rc): $(cat "$W/out")"
+
+echo "check_tools"
+fresh
+tool alpha 'case "$1" in version) echo "alpha 1.0.0";; login) echo "This machine is signed in";; esac'
+tool beta 'case "$1" in version) echo "beta 2.0.0";; login) echo "This machine is signed in";; esac'
+WALK_TOOLS="alpha beta" run check_tools &&
+  grep -q '^==> ok check_tools: alpha 1.0.0, beta 2.0.0: each starts' "$W/out" &&
+  ok "every tool starting and signed in is one ok line naming each version" || fail "tools ok: $(cat "$W/out")"
+
+fresh
+tool alpha 'case "$1" in version) echo "alpha 1.0.0";; login) echo "This machine is not signed in." >&2; exit 1;; esac'
+WALK_TOOLS="alpha" run check_tools
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_tools: alpha login, asked whether this machine is signed in, exited 1: This machine is not signed in." "$W/out" &&
+  ok "a tool not signed in stops the walk naming it" || fail "not signed in (rc=$rc): $(cat "$W/out")"
+
+fresh
+tool alpha 'case "$1" in version) echo "alpha 1.0.0";; login) sleep 30;; esac'
+WALK_TOOLS="alpha" WALK_CMD_WAIT=2 run check_tools
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_tools: alpha login, asked whether this machine is signed in, still running after 2s, stopped" "$W/out" &&
+  ok "a tool that waits on a person is stopped and named, not left to hang the walk" || fail "hung tool (rc=$rc): $(cat "$W/out")"
+
+fresh
+tool alpha 'case "$1" in version) echo "alpha 1.0.0";; *) sleep 30;; esac'
+WALK_TOOLS="alpha" WALK_NO_LOGIN="alpha" run check_tools &&
+  grep -q '^==> ok check_tools: alpha 1.0.0 (no login command): each starts' "$W/out" &&
+  ok "a tool with no login command isn't asked" || fail "no login (rc=$?): $(cat "$W/out")"
+
+fresh
+WALK_TOOLS="gamma" run check_tools
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_tools: gamma isn't on PATH" "$W/out" &&
+  ok "a missing tool stops the walk naming it" || fail "missing tool (rc=$rc): $(cat "$W/out")"
+
+fresh
+tool alpha 'case "$1" in version) echo "alpha 1.0.0";; login) echo ok;; esac'
+rm -f "$W/home/.profile" "$W/home/.zprofile" "$W/home/.bash_profile"
+WALK_TOOLS="alpha" run check_tools
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_tools: a new terminal (.*) doesn't find alpha" "$W/out" &&
+  ok "a tool a new terminal can't find stops the walk" || fail "login PATH (rc=$rc): $(cat "$W/out")"
+
+echo "check_session"
+# The fake tmux: list-panes names pane shell 100; capture-pane shows $PANE.
+# The fake ps lists $PROCS (pid ppid args).
+session() {
+  tool cast 'echo "{\"workspaces\":[\"subaud-start\"],\"sessions\":[{\"name\":\"subaud-start/start\",\"socket\":\"cast-subaud-start\"}]}"'
+  tool tmux 'case "$3" in list-panes) echo 100;; *) printf "%s\n" "$PANE";; esac'
+  tool ps 'printf "%s\n" "$PROCS"'
+}
+typed='runner@host:~/subaud-start$ '"'"'/home/runner/.local/bin/claude'"'"' '"'"'Get me started with subaud.'"'"
+
+fresh
+session
+PANE="$typed" PROCS="$(printf '1 0 init\n100 1 -bash\n101 100 /home/runner/.local/bin/claude Get me started with subaud.')" \
+  run check_session && grep -q '^==> ok check_session: cast lists subaud-start/start, its pane shows .* typed, and claude runs under it (pid 101)' "$W/out" &&
+  ok "the typed line with claude running under the pane is one ok line" || fail "session ok: $(cat "$W/out")"
+
+fresh
+session
+PANE="$typed" PROCS="$(printf '1 0 init\n100 1 -bash\n200 1 /home/runner/.local/bin/claude Get me started with subaud.')" \
+  WALK_AGENT_WAIT=1 run check_session
+rc=$?
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: .*but no claude runs under its panes (100)' "$W/out" &&
+  ok "the typed line with no agent under the pane (one elsewhere doesn't count) stops the walk" || fail "no agent (rc=$rc): $(cat "$W/out")"
+
+fresh
+tool cast 'echo "{\"workspaces\":[],\"sessions\":[]}"'
+run check_session
+rc=$?
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: cast lists no session subaud-start/start' "$W/out" &&
+  ok "no session stops the walk at check_session" || fail "no session (rc=$rc): $(cat "$W/out")"
+
+fresh
+session
+PANE='$ ' PROCS='100 1 -bash' run check_session
+rc=$?
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: cast lists subaud-start/start, but its pane shows no' "$W/out" &&
+  ok "a session without the first prompt stops the walk" || fail "no prompt (rc=$rc): $(cat "$W/out")"
+
+echo "run_setup_line"
+fresh
+mkdir -p "$W/site"
+printf 'echo "ran the saved copy with: $*"\n' >"$W/site/setup.sh"
+tool kempt 'exit 0'
+WALK_SETUP_URL="file://$W/site/setup.sh" run run_setup_line &&
+  grep -qF '$ curl -fsSL file://' "$W/out" && grep -qF 'ran the saved copy with: ' "$W/out" &&
+  cmp -s "$W/site/setup.sh" "$W/ev/setup.sh" &&
+  ok "the line is fetched to the evidence and that copy runs" || fail "setup line (rc=$?): $(cat "$W/out")"
+
+fresh
+WALK_SETUP_URL="file://$W/site/missing.sh" run run_setup_line
+rc=$?
+[ "$rc" = 1 ] && grep -q '^==> FAILED run_setup_line: could not fetch' "$W/out" &&
+  ok "a failed fetch stops the walk at run_setup_line" || fail "fetch (rc=$rc): $(cat "$W/out")"
+
+echo "video_time and the summary"
+fresh
+cat >"$W/ev/terminal.cast" <<'EOF'
+{"version":3,"term":{"cols":120,"rows":32}}
+[1.0,"o","a"]
+[10.0,"o","b"]
+[2.0,"o","c"]
+EOF
+run video_time "$W/ev/terminal.cast" 12.5
+[ "$(cat "$W/out")" = 6 ] && ok "a pause longer than the idle limit is shortened in the video's time" ||
+  fail "video_time: $(cat "$W/out")"
+
+printf 'ok\trun_setup_line\t11\tthe line ran\nFAIL\tcheck_kempt\t12\tkempt doctor exited 1: x\n' >"$W/ev/steps.tsv"
+WALK_PERSON=new-to-kempt WALK_SYSTEM=ubuntu run walk_summary ""
+grep -qF '### Walk: new-to-kempt on ubuntu' "$W/out" &&
+  grep -qF '| **failed** | `check_kempt` | 0:12 | kempt doctor exited 1: x |' "$W/out" &&
+  grep -qF '**Failed at `check_kempt`**, 0:12 into the walk: 0:06 into `terminal.mp4`.' "$W/out" &&
+  ok "the summary lists each step and where in the video the walk failed" || fail "summary: $(cat "$W/out")"
+
+echo "collect"
+# fake recorders: agg and ffmpeg write their output file, logging each call.
+fakes() {
+  tool agg 'echo "agg $*" >>"$HOME/rec.log"; for a; do last="$a"; done; : >"$last"'
+  tool ffmpeg 'echo "ffmpeg $*" >>"$HOME/rec.log"; for a; do last="$a"; done; : >"$last"'
+}
+fresh
+fakes
+printf 'ok\tprepare_token\t0\tthe token\n' >"$W/ev/steps.tsv"
+mkdir -p "$W/ev/pages"
+printf '{"version":3}\n[0.1,"o","token sbt_SECRET"]\n' >"$W/ev/terminal.cast"
+printf 'token sbt_SECRET\n' >"$W/ev/terminal.txt"
+printf 'shows sbt_SECRET\n' >"$W/ev/pages/kempt.txt"
+: >"$W/ev/pages/kempt.webm"; : >"$W/ev/pages/kempt.png"
+printf 'clean\n' >"$W/ev/pages/diazo.txt"; : >"$W/ev/pages/diazo.webm"
+printf 'clean\n' >"$W/ev/fine.txt"
+SUBAUD_TOKEN=sbt_SECRET WALK_AGG=agg WALK_FFMPEG=ffmpeg run collect
+rc=$?
+[ "$rc" = 1 ] && [ ! -e "$W/ev/terminal.cast" ] && [ ! -e "$W/ev/terminal.mp4" ] &&
+  [ ! -e "$W/ev/pages/kempt.webm" ] && [ ! -e "$W/ev/pages/kempt.mp4" ] && [ ! -e "$W/ev/pages/kempt.png" ] &&
+  [ -e "$W/ev/pages/diazo.mp4" ] && [ -e "$W/ev/fine.txt" ] &&
+  ! grep -q 'terminal\|kempt' "$W/home/rec.log" &&
+  grep -qF 'no video was made of it' "$W/ev/summary.md" &&
+  ok "a recording holding the token is deleted before any video is made of it, and collect fails" ||
+  fail "leak guard (rc=$rc): $(cat "$W/out"; cat "$W/home/rec.log"; ls -R "$W/ev")"
+
+echo
+echo "$pass passed, $failn failed"
+[ "$failn" = 0 ]

@@ -1,0 +1,34 @@
+name: Walk self-test
+
+# Proves walk.yml and walk/ on a pull request that changes them: the reusable
+# workflow, called from this branch, walks new-to-kempt on both systems.
+# (workflow_dispatch can't run a workflow that exists only on a branch.)
+# A pull request from a fork gets no SUBAUD_TOKEN, so its walk stops at
+# prepare_token.
+
+on:
+  pull_request:
+    paths:
+      - "walk/**"
+      - ".github/workflows/walk.yml"
+      - ".github/workflows/walk-self-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: walk-self-test-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  new-to-kempt:
+    # Dependabot's pull requests get no Actions secrets, so without
+    # SUBAUD_TOKEN its bumps of walk.yml's actions would go red at
+    # prepare_token every time; the walk proves nothing there.
+    if: ${{ github.actor != 'dependabot[bot]' }}
+    uses: ./.github/workflows/walk.yml
+    with:
+      person: new-to-kempt
+      systems: '["macos","ubuntu"]'
+    secrets:
+      SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}

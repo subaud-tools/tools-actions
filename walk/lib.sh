@@ -1,0 +1,624 @@
+# shellcheck shell=sh
+# walk/lib.sh: the steps every walk is built from. A walk plays one person
+# setting up the subaud tools on a fresh machine, from the setup line the site
+# gives to the moment the agent's session opens, and keeps a video of it.
+#
+# A person's script (new-to-kempt.sh) sources this file, defines person(), the
+# steps that person takes in order, and calls walk_main "$@":
+#
+#   sh walk/<person>.sh            prepare the token, then run person() inside
+#                                  a terminal recording (asciinema)
+#   sh walk/<person>.sh collect    turn the recordings into videos and write
+#                                  the summary (needs agg and ffmpeg)
+#
+# Each step prints one line saying what it checked; a failed step prints what
+# failed and stops the walk with the step's name. Everything the walk keeps
+# goes in $WALK_EVIDENCE: steps.tsv (status, step, seconds since the recording
+# started, line), the terminal recording and video, each page's screenshot and
+# video, and the logs. See README.md beside this file.
+#
+# Settings, from the environment:
+#   WALK_EVIDENCE   the evidence folder (required)
+#   SUBAUD_TOKEN    the test account's machine token (prepare_token)
+#   WALK_PERSON     the person's name, for the summary (default: the script's)
+#   WALK_SYSTEM     the system's name, for the summary (default: uname -s)
+#   WALK_SETUP_URL  the setup line's script (default: https://subaud.tools/setup.sh)
+#   WALK_ASCIINEMA, WALK_AGG, WALK_FFMPEG   the recorders (default: on PATH)
+#   WALK_PLAYWRIGHT playwright-core's index.mjs, for pages.mjs
+#   WALK_CHROME     Chrome's executable (default: playwright's chrome channel)
+
+WALK_LIB_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+WALK_SELF="$WALK_LIB_DIR/$(basename -- "$0")"
+WALK_PERSON="${WALK_PERSON:-$(basename -- "$0" .sh)}"
+WALK_SYSTEM="${WALK_SYSTEM:-$(uname -s)}"
+WALK_SETUP_URL="${WALK_SETUP_URL:-https://subaud.tools/setup.sh}"
+WALK_ASCIINEMA="${WALK_ASCIINEMA:-asciinema}"
+WALK_AGG="${WALK_AGG:-agg}"
+WALK_FFMPEG="${WALK_FFMPEG:-ffmpeg}"
+# The core tools, each checked to start and be signed in, and the ones of them
+# that serve a page (creel has none: it is a masked popup).
+WALK_TOOLS="${WALK_TOOLS:-kempt cast diazo galley muster creel billet}"
+WALK_PAGES="${WALK_PAGES:-kempt cast diazo galley muster billet}"
+# Tools whose `login` isn't tools-common's: cast and creel (tackle) send any
+# word they don't know to their picker or popup, so `cast login` opens cast's
+# picker. Their sign-in is the machine's, which the other tools' login reports.
+WALK_NO_LOGIN="${WALK_NO_LOGIN:-cast creel}"
+# How long one tool command gets before the walk calls it hung.
+WALK_CMD_WAIT="${WALK_CMD_WAIT:-60}"
+# What setup.sh's last step opens.
+WALK_SESSION="subaud-start/start"
+WALK_PROMPT="Get me started with subaud."
+WALK_AGENT="${WALK_AGENT:-claude}"
+WALK_AGENT_WAIT="${WALK_AGENT_WAIT:-30}"
+# The terminal's size, and agg's idle time limit (the video skips longer
+# pauses, so a time in the walk maps to an earlier time in the video).
+WALK_SIZE="120x32"
+WALK_IDLE=5
+# How long a page server gets to write its entry.
+WALK_PAGE_WAIT="${WALK_PAGE_WAIT:-30}"
+export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_TOOLS WALK_PAGES WALK_NO_LOGIN WALK_CMD_WAIT
+
+# ---- reporting -----------------------------------------------------------------
+
+walk_elapsed() {
+  t0="$(cat "$WALK_EVIDENCE/.t0" 2>/dev/null)" || t0=""
+  [ -n "$t0" ] || t0="$(date +%s)"
+  echo $(($(date +%s) - t0))
+}
+
+# walk_record <ok|FAIL> <step> <line>: one line on the terminal, one in steps.tsv.
+walk_record() {
+  line="$(printf '%s' "$3" | tr '\t\n' '  ')"
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$(walk_elapsed)" "$line" >>"$WALK_EVIDENCE/steps.tsv"
+  if [ "$1" = ok ]; then
+    printf '\n==> ok %s: %s\n\n' "$2" "$line"
+  else
+    printf '\n==> FAILED %s: %s\n\n' "$2" "$line"
+  fi
+}
+
+step_ok() { walk_record ok "$1" "$2"; }
+
+# step_fail <step> <line>: records the failure and stops the walk.
+step_fail() {
+  walk_record FAIL "$1" "$2"
+  exit 1
+}
+
+# walk_run <out-file> <command...>: runs command with no terminal input, its
+# output in out-file, stopping it after $WALK_CMD_WAIT seconds so a command
+# that waits on a person (a picker, a prompt) fails instead of hanging the
+# walk. Returns the command's status, 124 when it was stopped.
+walk_run() {
+  out_file="$1"
+  shift
+  "$@" >"$out_file" 2>&1 </dev/null &
+  pid=$!
+  (
+    n=0
+    while [ "$n" -lt "$WALK_CMD_WAIT" ] && kill -0 "$pid" 2>/dev/null; do
+      sleep 1
+      n=$((n + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      : >"$out_file.hung"
+      kill "$pid" 2>/dev/null
+    fi
+  ) >/dev/null 2>&1 </dev/null &
+  dog=$!
+  rc=0
+  wait "$pid" || rc=$?
+  wait "$dog" 2>/dev/null || true
+  if [ -e "$out_file.hung" ]; then
+    rm -f "$out_file.hung"
+    return 124
+  fi
+  return "$rc"
+}
+
+# said <rc> <file>: how a command ended, for a failure's one line.
+said() {
+  if [ "$1" = 124 ]; then
+    printf 'still running after %ss, stopped' "$WALK_CMD_WAIT"
+  else
+    printf 'exited %s: %s' "$1" "$(last_line "$2")"
+  fi
+}
+
+# last_line <file>: its last non-empty line, for a failure's one line.
+last_line() { grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1; }
+
+# ---- the person's environment --------------------------------------------------
+
+# walk_login_env: what a terminal opened after the setup line has on PATH:
+# ~/.local/bin, and Homebrew on a Mac.
+walk_login_env() {
+  for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    if [ -x "$b" ]; then
+      eval "$("$b" shellenv)"
+      break
+    fi
+  done
+  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
+  export PATH
+}
+
+# walk_new_terminal <command>: runs command in the login shell a new terminal
+# opens, with nothing of this walk's environment.
+walk_new_terminal() {
+  case "$(uname -s)" in
+    Darwin) login_shell=/bin/zsh ;;
+    *) login_shell="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)" ;;
+  esac
+  [ -n "$login_shell" ] || login_shell=/bin/sh
+  env -i HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" TERM="${TERM:-xterm-256color}" \
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin "$login_shell" -lc "$1"
+}
+
+# walk_state_dir: where the family keeps state (pageserve's root).
+walk_state_dir() {
+  case "${XDG_STATE_HOME:-}" in
+    /*) printf '%s\n' "$XDG_STATE_HOME" ;;
+    *) printf '%s\n' "$HOME/.local/state" ;;
+  esac
+}
+
+# ---- the steps -----------------------------------------------------------------
+
+# stock_machine: makes GitHub's runner look like a person's machine where the
+# image differs in a way that changes what the person would see.
+# - Ubuntu: the image puts a ~/.bash_profile in every home (from /etc/skel,
+#   for nvm); stock Ubuntu has none, so its login shells read ~/.profile,
+#   where the setup line writes the PATH. It is set aside in the evidence.
+# - macOS: cast opens the session's window by AppleScript to Google Chrome,
+#   and macOS asks the person to allow that once (they click OK). No one can
+#   click on a runner, so the walk allows it in TCC beforehand, as GitHub's
+#   image does for Safari: for the runner's agent (the responsible process
+#   of everything a job runs), osascript and bash. Chrome's first launch
+#   shows its first-run dialog, which holds every AppleEvent until the person
+#   clicks Start; the walk writes the "First Run" file that click leaves.
+#   And GitHub's image installs Chrome with Homebrew, so its first launch
+#   asks "Google Chrome is an app downloaded from the Internet. Are you sure
+#   you want to open it?", which also holds every AppleEvent; the walk
+#   removes the quarantine mark that the person's Open click removes.
+stock_machine() {
+  case "$(uname -s)" in
+    Linux)
+      if [ -f "$HOME/.bash_profile" ]; then
+        mv "$HOME/.bash_profile" "$WALK_EVIDENCE/runner-bash_profile.txt" ||
+          step_fail stock_machine "could not set aside the runner image's ~/.bash_profile"
+        step_ok stock_machine "set aside the runner image's ~/.bash_profile, which stock Ubuntu doesn't have"
+      else
+        step_ok stock_machine "nothing of the runner image's to set aside"
+      fi
+      ;;
+    Darwin)
+      now="$(date +%s)"
+      allowed=0
+      for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+        for client in /opt/hca/hosted-compute-agent /usr/bin/osascript /bin/bash; do
+          # shellcheck disable=SC2024  # the log is the walk's, written as the walk
+          if sudo -n sqlite3 "$db" "INSERT OR REPLACE INTO access VALUES('kTCCServiceAppleEvents','$client',1,2,3,1,NULL,NULL,0,'com.google.Chrome',NULL,NULL,$now,NULL,NULL,'UNUSED',$now);" \
+            >>"$WALK_EVIDENCE/tcc.log" 2>&1; then
+            allowed=$((allowed + 1))
+          fi
+        done
+      done
+      sudo -n killall tccd >/dev/null 2>&1 || true
+      killall tccd >/dev/null 2>&1 || true
+      chrome_dir="$HOME/Library/Application Support/Google/Chrome"
+      if ! { mkdir -p "$chrome_dir" && : >"$chrome_dir/First Run"; }; then
+        step_fail stock_machine "could not write Chrome's First Run file"
+      fi
+      if [ -d "/Applications/Google Chrome.app" ]; then
+        # shellcheck disable=SC2024  # the log is the walk's, written as the walk
+        sudo -n xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" >>"$WALK_EVIDENCE/tcc.log" 2>&1 ||
+          step_fail stock_machine "could not clear Google Chrome's quarantine mark (tcc.log)"
+      fi
+      if [ "$allowed" -gt 0 ]; then
+        step_ok stock_machine "allowed the runner to control Google Chrome by AppleScript, and passed Gatekeeper's question and Chrome's first-run dialog, as a person clicks OK, Open and Start"
+      else
+        step_ok stock_machine "passed Gatekeeper's question and Chrome's first-run dialog, but could not allow the runner to control Chrome (tcc.log): cast's window may not open"
+      fi
+      ;;
+    *) step_ok stock_machine "nothing of the runner image's to set aside" ;;
+  esac
+}
+
+# prepare_token: the test account's token where setup.sh's connect step looks
+# before it asks for a key, so the line runs with no key. $SUBAUD_TOKEN is then
+# unset: every tool reads it before the file, and the walk checks the file.
+prepare_token() {
+  [ -n "${SUBAUD_TOKEN:-}" ] || step_fail prepare_token "SUBAUD_TOKEN is empty: there is no test account to sign in as"
+  case "${SUBAUD_HOME:-}" in
+    /*) cfg="$SUBAUD_HOME/config" ;;
+    *) case "${XDG_CONFIG_HOME:-}" in /*) cfg="$XDG_CONFIG_HOME/subaud" ;; *) cfg="$HOME/.config/subaud" ;; esac ;;
+  esac
+  (umask 077 && mkdir -p "$cfg" && chmod 700 "$cfg" && printf '%s\n' "$SUBAUD_TOKEN" >"$cfg/token" && chmod 600 "$cfg/token") ||
+    step_fail prepare_token "could not write $cfg/token"
+  unset SUBAUD_TOKEN
+  step_ok prepare_token "the test account's token is in $cfg/token (mode 600), where the setup line looks first"
+}
+
+# run_setup_line: the line the site gives, with no key, as a person pastes it:
+# the script is fetched to the evidence folder, then that copy is run.
+run_setup_line() {
+  printf '$ curl -fsSL %s | sh -s --\n' "$WALK_SETUP_URL"
+  # Fetched once and run from the saved copy, as sh reads it from the pipe:
+  # a failed fetch then stops the step (a pipe into sh would hide it), and
+  # the copy in the evidence is the script that ran.
+  curl -fsSL "$WALK_SETUP_URL" -o "$WALK_EVIDENCE/setup.sh" ||
+    step_fail run_setup_line "could not fetch $WALK_SETUP_URL"
+  rc=0
+  sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
+  if [ "$rc" != 0 ]; then
+    setup_rc="$rc"
+    walk_after_setup_failed
+    step_fail run_setup_line "the setup line exited $setup_rc (what it said last is just above, in the terminal video)"
+  fi
+  walk_login_env
+  step_ok run_setup_line "curl -fsSL $WALK_SETUP_URL | sh -s -- ran to the end"
+}
+
+# walk_after_setup_failed: what the machine looked like when the line
+# stopped, for finding why: setup.sh runs under set -e, so a command it
+# doesn't check can end it with no message. Kept in after-setup.txt.
+walk_after_setup_failed() {
+  walk_login_env
+  {
+    for t in kempt cast; do
+      printf '$ command -v %s\n' "$t"
+      command -v "$t" || true
+    done
+    if command -v cast >/dev/null 2>&1; then
+      printf '$ cast serve --stop\n'
+      rc=0
+      walk_run "$WALK_EVIDENCE/.diag" cast serve --stop || rc=$?
+      cat "$WALK_EVIDENCE/.diag"
+      printf '(exit %s)\n$ cast serve --no-open\n' "$rc"
+      rc=0
+      walk_run "$WALK_EVIDENCE/.diag" cast serve --no-open || rc=$?
+      cat "$WALK_EVIDENCE/.diag"
+      printf '(exit %s)\n' "$rc"
+      rm -f "$WALK_EVIDENCE/.diag"
+    fi
+    printf '$ ls ~/.local/state/cast/live\n'
+    ls -la "$(walk_state_dir)/cast/live" 2>&1 || true
+    if command -v launchctl >/dev/null 2>&1; then
+      printf '$ launchctl list | grep tools.\n'
+      launchctl list 2>&1 | grep 'tools\.' || true
+    fi
+    if command -v screencapture >/dev/null 2>&1; then
+      # What is on the Mac's screen: a dialog holding Chrome shows here.
+      printf '$ screencapture screen.png\n'
+      screencapture -x "$WALK_EVIDENCE/screen.png" 2>&1 || true
+      printf '$ windows of Google Chrome (System Events)\n'
+      walk_run "$WALK_EVIDENCE/.diag" osascript -e 'tell application "System Events" to get {name, title of every window} of every process whose name contains "Chrome" or name contains "Keychain" or name contains "Security"' || true
+      cat "$WALK_EVIDENCE/.diag"
+      printf '$ security show-keychain-info login.keychain\n'
+      security show-keychain-info login.keychain 2>&1 || true
+      rm -f "$WALK_EVIDENCE/.diag"
+    fi
+  } >"$WALK_EVIDENCE/after-setup.txt" 2>&1
+  cat "$WALK_EVIDENCE/after-setup.txt"
+}
+
+# check_kempt: kempt doctor reports nothing wrong.
+check_kempt() {
+  out="$WALK_EVIDENCE/kempt-doctor.txt"
+  printf '$ kempt doctor\n'
+  rc=0
+  walk_run "$out" kempt doctor || rc=$?
+  cat "$out"
+  [ "$rc" = 0 ] || step_fail check_kempt "kempt doctor $(said "$rc" "$out")"
+  step_ok check_kempt "kempt doctor reports nothing wrong"
+}
+
+# check_tools: each core tool starts (version), says this machine is signed in
+# (login exits 0 only with a token; not for $WALK_NO_LOGIN), and a new
+# terminal finds it on PATH.
+check_tools() {
+  out="$WALK_EVIDENCE/tools.txt"
+  tmp="$WALK_EVIDENCE/.tool-out"
+  : >"$out"
+  seen=""
+  for t in $WALK_TOOLS; do
+    command -v "$t" >/dev/null 2>&1 || step_fail check_tools "$t isn't on PATH after the setup line"
+    printf '$ %s version\n' "$t"
+    rc=0
+    walk_run "$tmp" "$t" version || rc=$?
+    tee -a "$out" <"$tmp"
+    [ "$rc" = 0 ] || step_fail check_tools "$t version $(said "$rc" "$tmp")"
+    v="$(head -n 1 "$tmp")"
+    case " $WALK_NO_LOGIN " in
+      *" $t "*) v="$v (no login command)" ;;
+      *)
+        printf '$ %s login\n' "$t"
+        rc=0
+        walk_run "$tmp" "$t" login || rc=$?
+        tee -a "$out" <"$tmp"
+        [ "$rc" = 0 ] || step_fail check_tools "$t login, asked whether this machine is signed in, $(said "$rc" "$tmp")"
+        ;;
+    esac
+    walk_new_terminal "command -v $t" >>"$out" 2>&1 ||
+      step_fail check_tools "a new terminal ($login_shell -l) doesn't find $t: the setup line's PATH lines didn't reach its login shell"
+    seen="$seen${seen:+, }$v"
+  done
+  rm -f "$tmp"
+  step_ok check_tools "$seen: each starts, says it is signed in, and a new terminal finds it"
+}
+
+# check_session: cast lists the session setup.sh opened, and what was typed in
+# it opens the agent on the first prompt.
+check_session() {
+  list="$WALK_EVIDENCE/cast-list.json"
+  printf '$ cast list --json\n'
+  rc=0
+  walk_run "$list" cast list --json || rc=$?
+  cat "$list"
+  [ "$rc" = 0 ] || step_fail check_session "cast list --json $(said "$rc" "$list")"
+  socket="$(node -e '
+const [file, name] = process.argv.slice(1);
+const s = (JSON.parse(require("fs").readFileSync(file, "utf8")).sessions || []).find((x) => x.name === name);
+if (!s) process.exit(1);
+console.log(s.socket || "");
+' "$list" "$WALK_SESSION")" || step_fail check_session "cast lists no session $WALK_SESSION"
+  pane="$WALK_EVIDENCE/session-pane.txt"
+  # cast names a socket by its tmux label (cast-<workspace>), or by its path.
+  case "$socket" in */*) sock_flag=-S ;; *) sock_flag=-L ;; esac
+  printf '$ tmux %s %s capture-pane -p -t %s\n' "$sock_flag" "$socket" "$WALK_SESSION"
+  tmux "$sock_flag" "$socket" capture-pane -p -J -S - -t "=$WALK_SESSION:" >"$pane" 2>&1 || true
+  cat "$pane"
+  grep -qF "$WALK_PROMPT" "$pane" ||
+    step_fail check_session "cast lists $WALK_SESSION, but its pane shows no \"$WALK_PROMPT\" typed"
+  # The typed line isn't enough: the agent must be running under one of the
+  # session's panes. It gets $WALK_AGENT_WAIT seconds to start.
+  procs="$WALK_EVIDENCE/processes.txt"
+  n=0
+  agent=""
+  while :; do
+    panes="$(tmux "$sock_flag" "$socket" list-panes -s -t "=$WALK_SESSION" -F '#{pane_pid}' 2>/dev/null)" || panes=""
+    ps -A -o pid=,ppid=,args= >"$procs" 2>&1 || true
+    agent="$(agent_under "$procs" "$WALK_AGENT" "$panes")" || agent=""
+    [ -z "$agent" ] || break
+    n=$((n + 1))
+    [ "$n" -le "$WALK_AGENT_WAIT" ] ||
+      step_fail check_session "cast lists $WALK_SESSION and its pane shows \"$WALK_PROMPT\" typed, but no $WALK_AGENT runs under its panes (${panes:-no panes}) after ${WALK_AGENT_WAIT}s"
+    sleep 1
+  done
+  printf '%s\n' "$agent" >"$WALK_EVIDENCE/agent-process.txt"
+  step_ok check_session "cast lists $WALK_SESSION, its pane shows \"$WALK_PROMPT\" typed, and $WALK_AGENT runs under it (pid $(printf '%s' "$agent" | awk '{print $1}'))"
+}
+
+# agent_under <ps-file> <agent> <pane-pids>: the first process line (pid
+# ppid args) whose command is the agent, among the descendants of the panes'
+# shells; nothing, and status 1, when none is.
+agent_under() {
+  file="$1"
+  name="$2"
+  roots="$(printf '%s' "$3" | tr '\n' ' ')"
+  [ -n "$roots" ] || return 1
+  awk -v name="$name" -v roots="$roots" '
+    { pid[NR] = $1; ppid[NR] = $2; line[NR] = $0
+      cmd = $3; sub(/.*\//, "", cmd); cmd_of[NR] = cmd }
+    END {
+      n = split(roots, r, " ")
+      for (i = 1; i <= n; i++) inside[r[i]] = 1
+      changed = 1
+      while (changed) {
+        changed = 0
+        for (j = 1; j <= NR; j++)
+          if ((ppid[j] in inside) && !(pid[j] in inside)) { inside[pid[j]] = 1; changed = 1 }
+      }
+      for (j = 1; j <= NR; j++)
+        if ((pid[j] in inside) && cmd_of[j] == name) { print line[j]; exit 0 }
+      exit 1
+    }' "$file"
+}
+
+# open_pages: each tool that has a page serves it. Starts each page server as
+# a person's `<tool> serve --no-open` does (galley's and muster's stay in the
+# foreground, so all run in the background here), waits for its entry, then
+# pages.mjs opens each in headless Chrome, recording video and a screenshot.
+open_pages() {
+  dir="$WALK_EVIDENCE/pages"
+  mkdir -p "$dir"
+  state="$(walk_state_dir)"
+  for t in $WALK_PAGES; do
+    command -v "$t" >/dev/null 2>&1 || step_fail open_pages "$t isn't on PATH"
+    if [ ! -f "$state/$t/live/serve.json" ]; then
+      printf '$ %s serve --no-open\n' "$t"
+      nohup "$t" serve --no-open >"$dir/$t-serve.log" 2>&1 </dev/null &
+    fi
+  done
+  for t in $WALK_PAGES; do
+    n=0
+    while [ ! -f "$state/$t/live/serve.json" ]; do
+      n=$((n + 1))
+      [ "$n" -le "$WALK_PAGE_WAIT" ] ||
+        step_fail open_pages "$t serve wrote no page entry in ${WALK_PAGE_WAIT}s: $(last_line "$dir/$t-serve.log")"
+      sleep 1
+    done
+  done
+  rc=0
+  # shellcheck disable=SC2086  # one word per tool
+  node "$WALK_LIB_DIR/pages.mjs" "$dir" $WALK_PAGES || rc=$?
+  [ "$rc" = 0 ] || step_fail open_pages "$(cat "$dir/failed.txt" 2>/dev/null || echo "pages.mjs exited $rc")"
+  step_ok open_pages "$(printf '%s' "$WALK_PAGES" | sed 's/ /, /g'): each page opened, showed its first screen, and its server answered every request"
+}
+
+# ---- after the walk ------------------------------------------------------------
+
+# video_time <cast> <seconds>: where a time in the walk falls in agg's video,
+# which shortens every pause to $WALK_IDLE seconds.
+video_time() {
+  node -e '
+const [file, at, limit] = process.argv.slice(1);
+const lines = require("fs").readFileSync(file, "utf8").split("\n").filter(Boolean);
+const head = JSON.parse(lines[0]);
+let raw = 0, video = 0, prev = 0;
+for (const l of lines.slice(1)) {
+  const e = JSON.parse(l);
+  if (!Array.isArray(e)) continue;
+  const gap = head.version >= 3 ? e[0] : e[0] - prev;
+  prev = head.version >= 3 ? 0 : e[0];
+  if (raw + gap > Number(at)) break;
+  raw += gap;
+  video += Math.min(gap, Number(limit));
+}
+console.log(Math.round(video));
+' "$1" "$2" "$WALK_IDLE"
+}
+
+# mmss <seconds>
+mmss() { printf '%d:%02d' $(($1 / 60)) $(($1 % 60)); }
+
+# to_mp4 <in> <out>: a video any browser plays.
+to_mp4() {
+  "$WALK_FFMPEG" -v error -y -i "$1" -an -movflags +faststart -pix_fmt yuv420p \
+    -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' -c:v libx264 -preset veryfast -crf 26 "$2"
+}
+
+# collect: checks every recording and log for the token, then makes videos
+# of the clean recordings, and writes the summary. Runs with or without a
+# failed walk. A recording that holds the token is deleted with every file
+# made from it, no video is made of it, and collect fails.
+collect() {
+  ev="$WALK_EVIDENCE"
+  problems=""
+  if [ -n "${SUBAUD_TOKEN:-}" ]; then
+    tf="$(mktemp)"
+    (umask 077 && printf '%s\n' "$SUBAUD_TOKEN" >"$tf")
+    leaked="$(grep -rlF -f "$tf" "$ev" 2>/dev/null || true)"
+    rm -f "$tf"
+    if [ -n "$leaked" ]; then
+      count="$(printf '%s\n' "$leaked" | wc -l | tr -d ' ')"
+      printf '%s\n' "$leaked" | while IFS= read -r f; do
+        case "$f" in
+          # The terminal: its recording and its text are one recording.
+          "$ev"/terminal.*) rm -f "$ev"/terminal.* ;;
+          # A page: its text, log, screenshot and video are one recording.
+          "$ev"/pages/*.txt | "$ev"/pages/*.log)
+            base="${f%.*}"
+            rm -f "$base.txt" "$base.log" "$base.png" "$base.webm" "$base.mp4"
+            ;;
+          *) rm -f "$f" ;;
+        esac
+      done
+      problems="${problems}- the token was found in ${count} evidence file(s): each, and every recording made with it, was deleted and no video was made of it\n"
+    fi
+  fi
+
+  if [ -s "$ev/terminal.cast" ]; then
+    if "$WALK_AGG" --quiet --no-loop --idle-time-limit "$WALK_IDLE" "$ev/terminal.cast" "$ev/terminal.gif" &&
+      to_mp4 "$ev/terminal.gif" "$ev/terminal.mp4"; then
+      rm -f "$ev/terminal.gif"
+    else
+      problems="${problems}- the terminal video could not be made from terminal.cast\n"
+    fi
+  fi
+  for w in "$ev"/pages/*.webm; do
+    [ -f "$w" ] || continue
+    if to_mp4 "$w" "${w%.webm}.mp4"; then rm -f "$w"; else problems="${problems}- could not make ${w##*/} an mp4\n"; fi
+  done
+
+  walk_summary "$problems" >"$ev/summary.md"
+  cat "$ev/summary.md"
+  [ -z "$problems" ]
+}
+
+# walk_summary <problems>: the run's summary in Markdown.
+# shellcheck disable=SC2016  # the backticks are Markdown's
+walk_summary() {
+  ev="$WALK_EVIDENCE"
+  printf '### Walk: %s on %s\n\n' "$WALK_PERSON" "$WALK_SYSTEM"
+  if [ -s "$ev/steps.tsv" ]; then
+    printf '| | Step | At | What it checked |\n|---|---|---|---|\n'
+    while IFS="$(printf '\t')" read -r status step at line; do
+      mark="ok"
+      [ "$status" = ok ] || mark="**failed**"
+      printf '| %s | `%s` | %s | %s |\n' "$mark" "$step" "$(mmss "$at")" "$(printf '%s' "$line" | sed 's/|/\\|/g')"
+    done <"$ev/steps.tsv"
+    printf '\n'
+  else
+    printf 'No step ran.\n\n'
+  fi
+  failed="$(grep '^FAIL' "$ev/steps.tsv" 2>/dev/null | head -n 1)" || failed=""
+  if [ -n "$failed" ]; then
+    step="$(printf '%s' "$failed" | cut -f2)"
+    at="$(printf '%s' "$failed" | cut -f3)"
+    if [ -s "$ev/terminal.cast" ]; then
+      vt="$(video_time "$ev/terminal.cast" "$at" 2>/dev/null)" || vt=""
+      if [ -n "$vt" ]; then
+        printf '**Failed at `%s`**, %s into the walk: %s into `terminal.mp4`.\n\n' "$step" "$(mmss "$at")" "$(mmss "$vt")"
+      else
+        printf '**Failed at `%s`**, %s into the walk.\n\n' "$step" "$(mmss "$at")"
+      fi
+    else
+      printf '**Failed at `%s`**, before the terminal recording began.\n\n' "$step"
+    fi
+  elif [ -s "$ev/.elapsed" ]; then
+    printf 'Every step passed, in %s.\n\n' "$(mmss "$(cat "$ev/.elapsed")")"
+  fi
+  if [ -n "$1" ]; then
+    printf 'Problems collecting the evidence:\n\n'
+    printf '%b' "$1"
+    printf '\n'
+  fi
+}
+
+# ---- the walk ------------------------------------------------------------------
+
+walk_begin() {
+  : "${WALK_EVIDENCE:?set WALK_EVIDENCE to the folder the evidence goes in}"
+  mkdir -p "$WALK_EVIDENCE"
+  WALK_EVIDENCE="$(CDPATH='' cd -- "$WALK_EVIDENCE" && pwd)"
+  export WALK_EVIDENCE
+  : >"$WALK_EVIDENCE/steps.tsv"
+  date +%s >"$WALK_EVIDENCE/.t0"
+  for c in "$WALK_ASCIINEMA" node curl; do
+    command -v "$c" >/dev/null 2>&1 || step_fail walk "$c is needed to run a walk and isn't on PATH"
+  done
+  TERM=xterm-256color
+  export TERM
+}
+
+# walk_record_terminal: runs this script's person() inside a terminal
+# recording, prints what the terminal showed, and exits with the walk's status.
+walk_record_terminal() {
+  rc=0
+  "$WALK_ASCIINEMA" rec --headless --window-size "$WALK_SIZE" --return --overwrite \
+    --title "walk: $WALK_PERSON on $WALK_SYSTEM" \
+    -c "sh '$WALK_SELF' inside" "$WALK_EVIDENCE/terminal.cast" || rc=$?
+  "$WALK_ASCIINEMA" convert --overwrite "$WALK_EVIDENCE/terminal.cast" "$WALK_EVIDENCE/terminal.txt" >/dev/null 2>&1 &&
+    cat "$WALK_EVIDENCE/terminal.txt"
+  walk_elapsed >"$WALK_EVIDENCE/.elapsed"
+  if [ "$rc" != 0 ] && ! grep -q '^FAIL' "$WALK_EVIDENCE/steps.tsv"; then
+    walk_record FAIL walk "the walk stopped (exit $rc) before a step said why"
+  fi
+  return "$rc"
+}
+
+walk_main() {
+  case "${1:-}" in
+    "")
+      walk_begin
+      stock_machine
+      prepare_token
+      walk_record_terminal
+      ;;
+    inside)
+      : "${WALK_EVIDENCE:?}"
+      date +%s >"$WALK_EVIDENCE/.t0"
+      person
+      ;;
+    collect)
+      : "${WALK_EVIDENCE:?}"
+      collect
+      ;;
+    *)
+      printf 'usage: sh %s [collect]\n' "$0" >&2
+      exit 2
+      ;;
+  esac
+}

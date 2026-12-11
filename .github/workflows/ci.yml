@@ -390,3 +390,16 @@ jobs:
       - name: dependabot-stale tests
         shell: bash
         run: python -m pytest dependabot-stale/tests -q
+
+  walk:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The steps and reporting with fake tools; the walk itself runs in
+      # walk-self-test.yml on GitHub's macOS and Ubuntu runners.
+      - name: walk tests (fake tools)
+        shell: bash
+        run: bash walk/tests/test.sh
+      - name: pages.mjs parses
+        shell: bash
+        run: node --check walk/pages.mjs
