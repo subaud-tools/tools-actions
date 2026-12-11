@@ -1,0 +1,3 @@
+# my aliases
+alias ll='ls -la'
+alias gs='git status'

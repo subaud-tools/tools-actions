@@ -1,0 +1,25 @@
+# A person's own kempt repo, kept before they set up the subaud tools: their
+# shell aliases and their Claude Code rules, each linked from this checkout.
+# The own-setup walk makes it a git repo and kempt follows it; the setup line
+# then adds the subaud starter as a layer under it. Shaped like kempt's
+# internal/engine/testdata/own-base.
+
+[kempt]
+spec = 2
+
+[packages.aliases]
+description = "my shell aliases"
+
+  [[packages.aliases.symlink]]
+  from = "config/own/aliases"
+  to = "~/.config/own/aliases"
+
+[packages.claude]
+description = "my Claude Code instructions"
+
+  [[packages.claude.symlink]]
+  from = "claude/CLAUDE.md"
+  to = "~/.claude/CLAUDE.md"
+
+[profiles.mine]
+packages = ["aliases", "claude"]
