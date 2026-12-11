@@ -20,14 +20,14 @@ Each person is one script, built from the steps in `lib.sh`:
 | New to kempt | `new-to-kempt.sh` | macos, ubuntu | nothing | none |
 | Already on kempt | `already-on-kempt.sh` | macos, ubuntu | `follow_starter`: kempt follows the starter at its previous release | `check_followed` |
 | Keeping their own setup | `own-setup.sh` | macos, ubuntu | `follow_own_repo`: kempt follows their own repo (`fixtures/own-setup/`), and they edited their rules file | `check_own_setup` |
+| Updating from an older install | `updating.sh` | macos, ubuntu | `install_previous`: kempt follows the starter with every core tool at an earlier release (the walk's `from`, else each one's release before latest) | `check_updated` |
 | Linux standing in for WSL | `wsl-stand-in.sh` | ubuntu-container | nothing (`check_clean_path` first) | `check_service_skipped`, `check_addresses` |
 
 Each person's own checks come straight after the line, before `check_kempt`,
 `check_tools`, `check_session` and `open_pages`, so a red in the shared steps
 never hides whether that person's own part worked. The preparation runs
 inside the terminal recording, so the video shows what the person had
-before the line. The person updating from an older install is not here yet:
-nothing a caller's runner can read names each tool's previous release.
+before the line.
 
 ## The steps
 
@@ -42,6 +42,8 @@ step's name.
 | `run_setup_line` | The line a person pastes, `curl -fsSL https://subaud.tools/setup.sh \| sh -s --`, runs to the end. The script is fetched live once into the evidence folder (a failed fetch fails the step, which a pipe into `sh` could hide), and that saved copy is what runs, read by `sh -s --` as from the pipe. Its output goes straight to the terminal, as a person's does. When it fails, the FAILED line comes straight after the line's own output and quotes its last line, read back from `terminal.cast` (asciinema writes it as it goes; escapes and carriage-return redraws removed): `the setup line failed with exit N: subaud setup: …` for an error of setup.sh's own, or `the setup line stopped with exit N and no message; its last line was: …` when it printed none. The walk's own checks (`after-setup.txt`) follow under the heading `==> the walk's own checks after the failure:`. |
 | `follow_starter` | Already on kempt. kempt's installer (`curl -fsSL https://kempt.tools/install.sh \| sh`, gated, so after `prepare_token`), `kempt init -yes -profile suite https://github.com/subaud-tools/starter.git`, then the checkout (`~/.config/kempt/repo`) put back with `git reset --hard` to the starter's previous release and `kempt apply -yes`, which pulls nothing. The starter has no release tags, so its previous release (`previous_starter`) is the second line of `git log -2 --format=%H -- kempt.toml` in that checkout. |
 | `check_followed` | The line printed "Checking the suite…" (setup.sh's `kempt update` branch, not `kempt init`), kempt's `state.json` still names the starter as its base with no `subaud` layer, and the checkout is at `origin/main`'s head. |
+| `install_previous` | Updating from an older install. For each core tool (kempt, muster, galley, cast, scratch, creel, diazo, billet) the access service's `GET /versions/<tool>` lists its fully signed releases, oldest first, and `/dl/<tool>/latest` names its latest (read as kempt's installer reads it, through `POST /links`), both asked with the token `prepare_token` wrote, from a curl config that never reaches a command line or the evidence. The release each starts from is the one the walk's `from` input (`WALK_FROM`, `tool=version` pairs) names, which must be listed and not the latest; any tool left out starts from the release just before latest; a tool with only one listed release fails the step. They are kept in `previous.tsv` (tool, from, latest). Then kempt's installer with `KEMPT_VERSION` at kempt's, `follow_starter`, and `version = "X.Y.Z"` written under each core tool's download step in the starter's checkout, `kempt apply -yes` (with `setup = true` it takes that release's setup too), and the checkout put back with `git checkout -- kempt.toml`. Each tool must then report the release it was pinned to. The line's `kempt update` brings them up to date. What an older setup.sh left besides kempt and the tools (its PATH lines, `~/subaud-start`) isn't made. |
+| `check_updated` | Each core tool's `<tool> version` now names a release other than the one `install_previous` installed, and it is the release `/dl/<tool>/latest` names. Every tool is checked; a failure names each that didn't move, or moved but not to latest. |
 | `follow_own_repo` | Keeping their own setup. `fixtures/own-setup/` (their kempt repo: profile `mine`, linking `config/own/aliases` to `~/.config/own/aliases` and `claude/CLAUDE.md` to `~/.claude/CLAUDE.md`) is copied outside the home (`$WALK_OWN_REPO`, default `$TMPDIR/walk-own-kempt`) and made a git repo with one commit, standing in for their GitHub repo; Claude Code's installer (someone keeping their Claude Code rules has it, and kempt links nothing into `~/.claude` without it); kempt's installer and `kempt init -yes -profile mine <that repo>`; then they append `- my own rule, added by hand` to `~/.claude/CLAUDE.md`, through the link into their checkout. setup.sh then takes its `kempt layer add -under subaud` branch. |
 | `check_own_setup` | kempt's state still names their repo as the base, with the starter as the layer `subaud`; `~/.config/own/aliases` and `~/.claude/CLAUDE.md` are still links into their checkout holding every line of the fixture's file; and their own line is still in `~/.claude/CLAUDE.md`. A failure names the file. |
 | `check_addresses` | WSL stand-in. Each tool with a page, started as `<tool> serve` with no `--no-open` (there is no xdg-open), prints a `http://127.0.0.1:<port>` address within 30 seconds (its own, or the running server's, as "is running: <addr>") and a server answers there. Every tool's serve is run, even one already serving; the step fails naming each that printed no usable address, with what it printed. |
@@ -97,7 +99,7 @@ artifact `walk-<person>-<system>`, kept 30 days:
   shortened); `terminal.cast` (asciinema) and `terminal.txt` beside it.
 - `pages/<tool>.mp4` and `pages/<tool>.png`, `pages/<tool>.log` (page errors and refused requests), `pages/<tool>.txt` (the text the page showed),
   `pages/pages.json`, and each page server's log.
-- `steps.tsv`, `summary.md`, `setup.sh` (the script the line ran), `setup-out.txt` (what the line printed, read back from `terminal.cast`), `kempt-install.sh` (kempt's installer, for the people already on kempt), `kempt-plan.txt` (the WSL stand-in),
+- `steps.tsv`, `summary.md`, `setup.sh` (the script the line ran), `previous.tsv` (the updating person's releases: tool, from, latest), `setup-out.txt` (what the line printed, read back from `terminal.cast`), `kempt-install.sh` (kempt's installer, for the people already on kempt), `kempt-plan.txt` (the WSL stand-in),
   `kempt-doctor.txt`, `tools.txt`, `cast-list.json`, `session-pane.txt`, `agent-process.txt`,
   `processes.txt`.
 
@@ -121,7 +123,11 @@ jobs:
 ```
 
 Pin an exact release tag, never a branch. `person` is one of the scripts
-above: `new-to-kempt`, `already-on-kempt`, `own-setup` or `wsl-stand-in`.
+above: `new-to-kempt`, `already-on-kempt`, `own-setup`, `updating` or `wsl-stand-in`.
+`from` (updating only) names the releases the person updates from, as
+`tool=version` pairs (`muster=0.48.1 galley=0.30.0`), each one the access
+service lists; any core tool left out starts from its release before latest.
+Left empty, every core tool starts from its release before latest.
 `systems` is a JSON list of `macos` (the `macos-26` runner), `ubuntu`
 (`ubuntu-26.04`) and `ubuntu-container` (the WSL stand-in, on
 `ubuntu-26.04`); each person's systems are in the table above. One job runs
@@ -140,7 +146,8 @@ WALK_EVIDENCE=<dir> SUBAUD_TOKEN=<token> sh walk/new-to-kempt.sh   # the walk
 WALK_EVIDENCE=<dir> sh walk/new-to-kempt.sh collect                # videos and summary
 ```
 
-Each person runs the same way (`already-on-kempt.sh`, `own-setup.sh`). The
+Each person runs the same way (`already-on-kempt.sh`, `own-setup.sh`,
+`updating.sh`, with `WALK_FROM` for its from). The
 WSL stand-in runs inside its container, then `pages` on the runner, as the
 workflow does.
 

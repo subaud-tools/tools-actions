@@ -335,6 +335,141 @@ rc=$?
 [ "$rc" = 1 ] && grep -qF "==> FAILED check_own_setup: $W/home/.claude/CLAUDE.md lost their own line" "$W/out" &&
   ok "their edited line gone fails naming the file" || fail "edit gone (rc=$rc): $(cat "$W/out")"
 
+echo "install_previous and check_updated"
+# A fake access service: the fake curl answers GET /versions/<tool> from
+# $FAKE/versions-<tool> (the JSON list's items), POST /links with a link to
+# the path asked, and that link with $FAKE/latest-<tool>. It checks the token
+# came in its curl config, never on its command line.
+FAKE="$W/fake"
+export FAKE
+api() {
+  rm -rf "$FAKE"
+  mkdir -p "$FAKE" "$W/home/.config/subaud"
+  printf 'sbt_TEST\n' >"$W/home/.config/subaud/token"
+  tool curl '
+out=""; cfg=""; data=""; url=""
+case "$*" in *sbt_TEST*) echo "token on the command line" >&2; exit 99;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -K) cfg="$2"; shift ;;
+    -w|-H) shift ;;
+    --data-binary) data="${2#@}"; shift ;;
+    -*) ;;
+    *) url="$1" ;;
+  esac
+  shift
+done
+[ -n "$url" ] || url="$(sed -n "s/^url = \"\(.*\)\"$/\1/p" "$cfg")"
+case "$url" in
+  */versions/*)
+    grep -q "Authorization: Bearer sbt_TEST" "$cfg" || { printf "{\"error\":\"sign_in\"}" >"$out"; printf 401; exit 0; }
+    t="${url##*/}"
+    if [ -f "$FAKE/versions-$t" ]; then printf "{\"tool\":\"%s\",\"versions\":[%s]}" "$t" "$(cat "$FAKE/versions-$t")" >"$out"; printf 200
+    else printf "{\"error\":\"not_found\"}" >"$out"; printf 404; fi ;;
+  */links)
+    p="$(sed -n "s/.*\"path\":\"\([^\"]*\)\".*/\1/p" "$data")"
+    printf "{\"url\":\"https://fake.invalid/dl/%s?Signature=x\"}" "$p" >"$out"; printf 200 ;;
+  https://fake.invalid/dl/*/latest*)
+    t="${url#https://fake.invalid/dl/}"; cat "$FAKE/latest-${t%%/*}" ;;
+  *) exit 22 ;;
+esac'
+}
+# release <tool> <latest> <version...>: what the fake service lists.
+release() {
+  t="$1"; printf '%s\n' "$2" >"$FAKE/latest-$t"; shift 2
+  printf '"%s",' "$@" | sed 's/,$//' >"$FAKE/versions-$t"
+}
+two() {
+  fresh
+  api
+  release alpha 1.2.0 1.0.0 1.1.0 1.2.0
+  release beta 2.1.0 2.0.0 2.1.0
+}
+
+two
+WALK_CORE="alpha beta" run choose_previous &&
+  [ "$(cat "$W/ev/previous.tsv")" = "$(printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0')" ] &&
+  ok "by default each tool starts from its release before latest" || fail "default: $(cat "$W/out"; cat "$W/ev/previous.tsv")"
+
+two
+WALK_CORE="alpha beta" WALK_FROM="alpha=1.0.0" run choose_previous &&
+  [ "$(cat "$W/ev/previous.tsv")" = "$(printf 'alpha\t1.0.0\t1.2.0\nbeta\t2.0.0\t2.1.0')" ] &&
+  ok "a tool the from input names starts from that release, the others from the one before latest" ||
+  fail "named: $(cat "$W/out"; cat "$W/ev/previous.tsv")"
+
+two
+WALK_CORE="alpha beta" WALK_FROM="alpha=0.9.0" run choose_previous
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED install_previous: from names alpha 0.9.0, which isn't a listed release of alpha (listed: 1.0.0, 1.1.0, 1.2.0)" "$W/out" &&
+  ok "a named version that isn't listed fails naming it" || fail "not listed (rc=$rc): $(cat "$W/out")"
+
+two
+release beta 2.1.0 2.1.0
+WALK_CORE="alpha beta" run choose_previous
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED install_previous: beta has only one listed release (2.1.0): there is no release before latest to update from" "$W/out" &&
+  ok "a tool with only one listed release fails saying so" || fail "only one (rc=$rc): $(cat "$W/out")"
+
+# A fake starter checkout with two download steps; the fake kempt keeps the
+# kempt.toml it applied.
+starter() {
+  fresh
+  repo="$W/home/.config/kempt/repo"
+  git init -q -b main "$repo"
+  printf '[[packages.a.download]]\n  site = "a.tools"\n  tool = "alpha"\n  setup = true\n\n[[packages.b.download]]\n  tool = "beta"\n' >"$repo/kempt.toml"
+  g -C "$repo" add -A
+  g -C "$repo" commit -q -m starter
+  printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0\n' >"$W/ev/previous.tsv"
+  tool kempt 'cp "$HOME/.config/kempt/repo/kempt.toml" "$HOME/applied.toml"'
+}
+
+starter
+run apply_pinned &&
+  grep -A1 '^  tool = "alpha"$' "$W/home/applied.toml" | grep -qx '  version = "1.1.0"' &&
+  grep -A1 '^  tool = "beta"$' "$W/home/applied.toml" | grep -qx '  version = "2.0.0"' &&
+  [ -z "$(git -C "$W/home/.config/kempt/repo" status --porcelain)" ] &&
+  ok "kempt applies the starter with each tool pinned, and the checkout is put back" ||
+  fail "pin and restore: $(cat "$W/out"; cat "$W/home/applied.toml")"
+
+starter
+printf 'gamma\t3.0.0\t3.1.0\n' >>"$W/ev/previous.tsv"
+run apply_pinned
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED install_previous: the starter's kempt.toml at .* has no download step for gamma" "$W/out" &&
+  [ ! -e "$W/home/applied.toml" ] && [ -z "$(git -C "$W/home/.config/kempt/repo" status --porcelain)" ] &&
+  ok "a tool the starter doesn't download fails naming it, and the checkout is put back" || fail "no step (rc=$rc): $(cat "$W/out")"
+
+updated() {
+  fresh
+  api
+  release alpha 1.2.0 1.0.0 1.1.0 1.2.0
+  release beta 2.1.0 2.0.0 2.1.0
+  printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0\n' >"$W/ev/previous.tsv"
+  tool alpha 'echo "alpha 1.2.0 (commit abc, 2026-12-11)"'
+}
+
+updated
+tool beta 'echo "beta 2.1.0"'
+WALK_CORE="alpha beta" run check_updated &&
+  grep -q '^==> ok check_updated: every core tool moved to its latest release: alpha 1.1.0 -> 1.2.0, beta 2.0.0 -> 2.1.0' "$W/out" &&
+  ok "every tool at the release latest names is one ok line" || fail "updated ok: $(cat "$W/out")"
+
+updated
+tool beta 'echo "beta 2.0.0"'
+WALK_CORE="alpha beta" run check_updated
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED check_updated: beta is still at 2.0.0, the release it was installed at (latest is 2.1.0)' "$W/out" &&
+  ok "a tool still at its earlier release fails naming it" || fail "not updated (rc=$rc): $(cat "$W/out")"
+
+updated
+release beta 2.2.0 2.0.0 2.1.0 2.2.0
+tool beta 'echo "beta 2.1.0"'
+WALK_CORE="alpha beta" run check_updated
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED check_updated: beta moved from 2.0.0 to 2.1.0, not to its latest release 2.2.0' "$W/out" &&
+  ok "a tool that moved, but not to latest, fails naming it" || fail "not latest (rc=$rc): $(cat "$W/out")"
+
 echo "check_addresses"
 fresh
 tool alpha 'echo "alpha serve started: http://127.0.0.1:4321"'

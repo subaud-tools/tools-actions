@@ -16,13 +16,18 @@ on:
   workflow_call:
     inputs:
       person:
-        description: "The walk to run: a script walk/<person>.sh in tools-actions (new-to-kempt, already-on-kempt, own-setup, wsl-stand-in)"
+        description: "The walk to run: a script walk/<person>.sh in tools-actions (new-to-kempt, already-on-kempt, own-setup, updating, wsl-stand-in)"
         required: true
         type: string
       systems:
         description: 'JSON list of systems to walk on: "macos" (macos-26), "ubuntu" (ubuntu-26.04) and "ubuntu-container" (a plain ubuntu:26.04 container on ubuntu-26.04, standing in for WSL)'
         required: false
         default: '["macos","ubuntu"]'
+        type: string
+      from:
+        description: "updating only: the releases the person updates from, as tool=version pairs (muster=0.48.1 galley=0.30.0), each a release the access service lists; a core tool left out starts from its release before latest. Empty: every core tool from its release before latest"
+        required: false
+        default: ""
         type: string
     secrets:
       SUBAUD_TOKEN:
@@ -62,6 +67,7 @@ jobs:
       SYSTEM: ${{ matrix.system }}
       WALK_PERSON: ${{ inputs.person }}
       WALK_SYSTEM: ${{ matrix.system }}
+      WALK_FROM: ${{ inputs.from }}
     steps:
       - name: Check the inputs
         shell: bash
@@ -69,6 +75,7 @@ jobs:
           set -euo pipefail
           case "$SYSTEM" in macos|ubuntu|ubuntu-container) ;; *) echo "::error::unknown system '$SYSTEM': macos, ubuntu or ubuntu-container"; exit 1 ;; esac
           [[ "$PERSON" =~ ^[a-z0-9-]+$ ]] || { echo "::error::person must be a walk's name, like new-to-kempt"; exit 1; }
+          [[ "$WALK_FROM" =~ ^([a-z]+=[0-9]+\.[0-9]+\.[0-9]+([\ ,]+|$))*$ ]] || { echo "::error::from takes tool=version pairs, like muster=0.48.1 galley=0.30.0"; exit 1; }
           {
             echo "WALK_EVIDENCE=$RUNNER_TEMP/walk-evidence"
             echo "WALK_TOOLS_DIR=$RUNNER_TEMP/walk-tools"
@@ -168,7 +175,7 @@ jobs:
             -e HOME=/home/person -e USER=person -e LOGNAME=person -e SHELL=/bin/bash -e LANG=C.UTF-8 \
             -e PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             -e WALK_NODE="$WALK_TOOLS_DIR/bin/node" \
-            -e WALK_EVIDENCE -e WALK_PERSON -e WALK_SYSTEM -e WALK_ASCIINEMA -e SUBAUD_TOKEN \
+            -e WALK_EVIDENCE -e WALK_PERSON -e WALK_SYSTEM -e WALK_FROM -e WALK_ASCIINEMA -e SUBAUD_TOKEN \
             walk sh "$src/walk/$PERSON.sh" || rc=$?
           [ "$rc" = 0 ] || exit "$rc"
           # The pages, from a browser outside the machine (as a WSL person's

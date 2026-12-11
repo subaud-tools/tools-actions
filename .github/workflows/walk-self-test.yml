@@ -2,7 +2,8 @@ name: Walk self-test
 
 # Proves walk.yml and walk/ on a pull request that changes them: the reusable
 # workflow, called from this branch, walks each person on their systems:
-# new-to-kempt, already-on-kempt and own-setup on macos and ubuntu, and
+# new-to-kempt, already-on-kempt, own-setup and updating on macos and ubuntu
+# (updating from each core tool's release before latest), and
 # wsl-stand-in on ubuntu-container.
 # (workflow_dispatch can't run a workflow that exists only on a branch.)
 # A pull request from a fork gets no SUBAUD_TOKEN, so its walk stops at
@@ -49,6 +50,15 @@ jobs:
     uses: ./.github/workflows/walk.yml
     with:
       person: own-setup
+      systems: '["macos","ubuntu"]'
+    secrets:
+      SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
+
+  updating:
+    if: ${{ github.actor != 'dependabot[bot]' }}
+    uses: ./.github/workflows/walk.yml
+    with:
+      person: updating
       systems: '["macos","ubuntu"]'
     secrets:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
