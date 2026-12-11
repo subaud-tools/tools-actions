@@ -16,11 +16,11 @@ on:
   workflow_call:
     inputs:
       person:
-        description: "The walk to run: a script walk/<person>.sh in tools-actions (new-to-kempt)"
+        description: "The walk to run: a script walk/<person>.sh in tools-actions (new-to-kempt, already-on-kempt, own-setup, wsl-stand-in)"
         required: true
         type: string
       systems:
-        description: 'JSON list of systems to walk on: "macos" (macos-26) and "ubuntu" (ubuntu-26.04)'
+        description: 'JSON list of systems to walk on: "macos" (macos-26), "ubuntu" (ubuntu-26.04) and "ubuntu-container" (a plain ubuntu:26.04 container on ubuntu-26.04, standing in for WSL)'
         required: false
         default: '["macos","ubuntu"]'
         type: string
@@ -42,6 +42,9 @@ env:
   AGG_SHA256_MACOS: "742b2b6230529b72f310acb835e9479496000f2eabc97b0993cabe1d7fe70171"
   AGG_SHA256_UBUNTU: "f111e315cd71056b116302342553dd765b7297579ed511f111d0cedb442aeda6"
   PLAYWRIGHT_CORE_VERSION: "1.65.2"
+  # The ubuntu-container system's machine: Ubuntu 26.04 by its index digest
+  # (docker buildx imagetools inspect ubuntu:26.04). Move it by hand.
+  WALK_CONTAINER_IMAGE: "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
 
 jobs:
   walk:
@@ -50,7 +53,8 @@ jobs:
       fail-fast: false
       matrix:
         system: ${{ fromJSON(inputs.systems) }}
-    # Exact labels: an Apple silicon Mac, and x64 Linux.
+    # Exact labels: an Apple silicon Mac, and x64 Linux (ubuntu-container
+    # runs its container there).
     runs-on: ${{ matrix.system == 'macos' && 'macos-26' || 'ubuntu-26.04' }}
     timeout-minutes: 45
     env:
@@ -63,11 +67,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$SYSTEM" in macos|ubuntu) ;; *) echo "::error::unknown system '$SYSTEM': macos or ubuntu"; exit 1 ;; esac
+          case "$SYSTEM" in macos|ubuntu|ubuntu-container) ;; *) echo "::error::unknown system '$SYSTEM': macos, ubuntu or ubuntu-container"; exit 1 ;; esac
           [[ "$PERSON" =~ ^[a-z0-9-]+$ ]] || { echo "::error::person must be a walk's name, like new-to-kempt"; exit 1; }
           {
             echo "WALK_EVIDENCE=$RUNNER_TEMP/walk-evidence"
             echo "WALK_TOOLS_DIR=$RUNNER_TEMP/walk-tools"
+            echo "WALK_HOME=$RUNNER_TEMP/walk-home"
           } >> "$GITHUB_ENV"
 
       # The walk's own scripts, from the commit this reusable workflow was
@@ -100,6 +105,9 @@ jobs:
           chmod 755 bin/asciinema bin/agg
           bin/asciinema --version
           bin/agg --version
+          # In the container the walk itself needs node, which the person's
+          # machine doesn't have: the runner's, from this folder on its PATH.
+          if [ "$SYSTEM" = ubuntu-container ]; then cp -L "$(command -v node)" bin/node; fi
           npm install --silent --no-save --no-audit --no-fund --ignore-scripts --prefix "$WALK_TOOLS_DIR/node" "playwright-core@${PLAYWRIGHT_CORE_VERSION}"
           # Playwright records page video with its own ffmpeg build; kept out
           # of the person's home. Chrome itself is the runner's.
@@ -120,7 +128,49 @@ jobs:
         run: |
           set -euo pipefail
           echo "::add-mask::$SUBAUD_TOKEN"
-          sh ".walk-src/walk/$PERSON.sh"
+          if [ "$SYSTEM" != ubuntu-container ]; then
+            sh ".walk-src/walk/$PERSON.sh"
+            exit 0
+          fi
+          # A plain Ubuntu, standing in for WSL: no systemd, no xdg-open. It
+          # gets only what a stock WSL Ubuntu has that the image lacks: curl,
+          # ca-certificates, sudo, and a user (the runner's uid, so the
+          # evidence and the home stay the runner's) with passwordless sudo,
+          # as the other walks meet no sudo password. Its home is a folder of
+          # the runner's; the walk's scripts and recorders are mounted
+          # read-only at the same paths, the evidence read-write.
+          mkdir -p "$WALK_HOME" "$WALK_EVIDENCE"
+          src="$PWD/.walk-src"
+          docker run -d --init --name walk --network host \
+            -v "$src:$src:ro" -v "$WALK_TOOLS_DIR:$WALK_TOOLS_DIR:ro" \
+            -v "$WALK_EVIDENCE:$WALK_EVIDENCE" -v "$WALK_HOME:/home/person" \
+            "$WALK_CONTAINER_IMAGE" sleep infinity
+          uid="$(id -u)"; gid="$(id -g)"
+          docker exec -e DEBIAN_FRONTEND=noninteractive walk sh -c '
+            set -e
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends curl ca-certificates sudo >/dev/null
+            getent group "$2" >/dev/null || groupadd -g "$2" person
+            useradd -M -d /home/person -s /bin/bash -u "$1" -g "$2" person
+            cp -a /etc/skel/. /home/person/
+            chown -R "$1:$2" /home/person
+            echo "person ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/person
+            chmod 440 /etc/sudoers.d/person' sh "$uid" "$gid"
+          rc=0
+          docker exec -u person -w /home/person \
+            -e HOME=/home/person -e USER=person -e LOGNAME=person -e SHELL=/bin/bash \
+            -e PATH="$WALK_TOOLS_DIR/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -e WALK_EVIDENCE -e WALK_PERSON -e WALK_SYSTEM -e WALK_ASCIINEMA -e SUBAUD_TOKEN \
+            walk sh "$src/walk/$PERSON.sh" || rc=$?
+          [ "$rc" = 0 ] || exit "$rc"
+          # The pages, from a browser outside the machine (as a WSL person's
+          # Windows browser), while the container still serves them.
+          XDG_STATE_HOME="$WALK_HOME/.local/state" sh ".walk-src/walk/$PERSON.sh" pages
+
+      - name: Remove the container
+        if: ${{ always() && matrix.system == 'ubuntu-container' }}
+        shell: bash
+        run: docker rm -f walk >/dev/null 2>&1 || true
 
       # ffmpeg comes after the walk, so the person's machine is as fresh as
       # GitHub's image while the line runs.

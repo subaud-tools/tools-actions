@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subaud-tools/tools-actions/skill-check@v0.22.1
+      - uses: subaud-tools/tools-actions/skill-check@v0.23.0
 ```
 
 Pin it to an exact release tag, never a branch or `@main`. It needs `node` and

@@ -251,6 +251,125 @@ rc=$?
 [ "$rc" = 1 ] && grep -qF '==> FAILED run_setup_line: the setup line stopped with exit 3 and no message; it printed nothing' "$W/out" &&
   ok "with no recording, the line still fails at run_setup_line, naming its exit" || fail "no cast (rc=$rc): $(cat "$W/out")"
 
+# A line that ran to the end keeps what it printed, for a person's own checks.
+failing_line "$say"'
+say "Checking the suite…" "Checking the suite…\r\n"'
+rc=$?
+[ "$rc" = 0 ] && grep -qF 'Checking the suite…' "$W/ev/setup-out.txt" &&
+  ok "a line that ran to the end keeps what it printed in setup-out.txt" || fail "setup-out (rc=$rc): $(cat "$W/out")"
+
+echo "check_followed"
+# A fake starter: a remote with two commits, kempt's checkout of it, and
+# kempt's state naming it as the base.
+STARTER=https://github.com/subaud-tools/starter.git
+g() { git -c user.name=t -c user.email=t@example.invalid "$@"; }
+# kempt_state <json>: kempt's state.json in the fresh HOME.
+kempt_state() {
+  mkdir -p "$W/home/.local/share/kempt"
+  printf '%s\n' "$1" >"$W/home/.local/share/kempt/state.json"
+}
+followed() {
+  fresh
+  rm -rf "$W/starter.git" "$W/seed"
+  git init -q --bare -b main "$W/starter.git"
+  git init -q -b main "$W/seed"
+  for n in 1 2; do echo "$n" >"$W/seed/kempt.toml"; g -C "$W/seed" add -A; g -C "$W/seed" commit -q -m "c$n"; done
+  g -C "$W/seed" push -q "$W/starter.git" main
+  git clone -q "$W/starter.git" "$W/home/.config/kempt/repo"
+  kempt_state "{\"repo_dir\":\"$W/home/.config/kempt/repo\",\"repo_url\":\"$STARTER\",\"profile\":\"suite\"}"
+  printf 'Checking the suite…\n' >"$W/ev/setup-out.txt"
+}
+
+followed
+run check_followed && grep -q '^==> ok check_followed: the line took kempt update, kempt still follows the starter as its base with no subaud layer' "$W/out" &&
+  ok "the starter as the base, at origin/main, after the update branch, is one ok line" || fail "followed ok: $(cat "$W/out")"
+
+followed
+kempt_state "{\"repo_dir\":\"$W/home/.config/kempt/repo\",\"repo_url\":\"$STARTER\",\"layers\":[{\"name\":\"subaud\",\"scope\":\"user\",\"under\":true,\"source\":{\"kind\":\"git\",\"url\":\"$STARTER\",\"dir\":\"x\"}}]}"
+run check_followed
+rc=$?
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_followed: kempt has a subaud layer' "$W/out" &&
+  ok "a subaud layer on a machine that follows the starter fails" || fail "subaud layer (rc=$rc): $(cat "$W/out")"
+
+followed
+git -C "$W/home/.config/kempt/repo" reset -q --hard HEAD~1
+run check_followed
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_followed: the starter's checkout is at .*, not origin/main's head" "$W/out" &&
+  ok "a checkout behind origin/main fails" || fail "behind (rc=$rc): $(cat "$W/out")"
+
+echo "check_own_setup"
+# Their repo's checkout (the fixture), their two links into it, their own
+# line, and kempt's state with the starter as the layer subaud.
+FIX="$(cd "$HERE/.." && pwd)/fixtures/own-setup"
+EDIT='- my own rule, added by hand'
+own() {
+  fresh
+  repo="$W/home/.config/kempt/repo"
+  mkdir -p "$repo" "$W/home/.config/own" "$W/home/.claude"
+  cp -R "$FIX/." "$repo/"
+  ln -s "$repo/config/own/aliases" "$W/home/.config/own/aliases"
+  ln -s "$repo/claude/CLAUDE.md" "$W/home/.claude/CLAUDE.md"
+  printf '%s\n' "$EDIT" >>"$W/home/.claude/CLAUDE.md"
+  kempt_state "{\"repo_dir\":\"$repo\",\"repo_url\":\"$W/own\",\"profile\":\"mine\",\"layers\":[{\"name\":\"subaud\",\"scope\":\"user\",\"under\":true,\"source\":{\"kind\":\"git\",\"url\":\"$STARTER\",\"dir\":\"x\"}}]}"
+}
+
+own
+WALK_OWN_REPO="$W/own" WALK_FIXTURES="$(dirname "$FIX")" run check_own_setup &&
+  grep -q '^==> ok check_own_setup: kempt follows their repo with the starter as the layer subaud under it' "$W/out" &&
+  ok "both links into their checkout and their own line kept is one ok line" || fail "own ok: $(cat "$W/out")"
+
+own
+rm "$W/home/.config/own/aliases"
+cp "$FIX/config/own/aliases" "$W/home/.config/own/aliases"
+WALK_OWN_REPO="$W/own" WALK_FIXTURES="$(dirname "$FIX")" run check_own_setup
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED check_own_setup: $W/home/.config/own/aliases is no longer a link into their checkout" "$W/out" &&
+  ok "a link replaced by a file fails naming the file" || fail "link replaced (rc=$rc): $(cat "$W/out")"
+
+own
+grep -vxF -- "$EDIT" "$W/home/.config/kempt/repo/claude/CLAUDE.md" >"$W/claude.tmp"
+cat "$W/claude.tmp" >"$W/home/.config/kempt/repo/claude/CLAUDE.md"
+WALK_OWN_REPO="$W/own" WALK_FIXTURES="$(dirname "$FIX")" run check_own_setup
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED check_own_setup: $W/home/.claude/CLAUDE.md lost their own line" "$W/out" &&
+  ok "their edited line gone fails naming the file" || fail "edit gone (rc=$rc): $(cat "$W/out")"
+
+echo "check_addresses"
+fresh
+tool alpha 'echo "alpha serve started: http://127.0.0.1:4321"'
+tool curl 'printf 200'
+WALK_PAGES="alpha" run check_addresses &&
+  grep -q '^==> ok check_addresses: alpha http://127.0.0.1:4321: each serve printed its address' "$W/out" &&
+  ok "a serve that prints its address, answered there, is one ok line" || fail "address ok: $(cat "$W/out")"
+
+fresh
+tool alpha 'echo "alpha: xdg-open: not found" >&2; exit 1'
+WALK_PAGES="alpha" WALK_PAGE_WAIT=1 run check_addresses
+rc=$?
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_addresses: alpha serve printed no http://127.0.0.1 address in 1s: alpha: xdg-open: not found' "$W/out" &&
+  ok "a serve that printed no address fails naming the tool" || fail "no address (rc=$rc): $(cat "$W/out")"
+
+echo "check_service_skipped"
+fresh
+tool kempt 'printf "package cast\n  ! service tools.cast.serve (systemd backend requires systemctl)\n0 changes, 3 ok, 0 skipped, 1 blocked\n"'
+run check_service_skipped &&
+  grep -q '^==> ok check_service_skipped: kempt plan names each service it can.t set up, with why: ! service tools.cast.serve (systemd backend requires systemctl)' "$W/out" &&
+  ok "a blocked service with its reason passes" || fail "service reason: $(cat "$W/out")"
+
+fresh
+tool kempt 'printf "0 changes, 40 ok, 0 skipped, 0 blocked\n"'
+run check_service_skipped &&
+  grep -q '^==> ok check_service_skipped: no tool declares a service step for this machine' "$W/out" &&
+  ok "no service declared passes, saying so" || fail "no service: $(cat "$W/out")"
+
+fresh
+tool kempt 'printf "package x\n  ! service tools.x.serve\n0 changes, 3 ok, 0 skipped, 1 blocked\n"'
+run check_service_skipped
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_service_skipped: kempt plan names a service it doesn't set up without saying why: ! service tools.x.serve" "$W/out" &&
+  ok "a service named with no reason fails" || fail "no reason (rc=$rc): $(cat "$W/out")"
+
 echo "video_time and the summary"
 fresh
 cat >"$W/ev/terminal.cast" <<'EOF'

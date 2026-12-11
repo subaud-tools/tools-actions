@@ -15,9 +15,19 @@ agent's session opens: a GitHub machine has no agent sign-in.
 
 Each person is one script, built from the steps in `lib.sh`:
 
-| Person | Script | Prepared before the line |
-|---|---|---|
-| New to kempt | `new-to-kempt.sh` | nothing |
+| Person | Script | Systems | Prepared before the line | Their own checks, straight after the line |
+|---|---|---|---|---|
+| New to kempt | `new-to-kempt.sh` | macos, ubuntu | nothing | none |
+| Already on kempt | `already-on-kempt.sh` | macos, ubuntu | `follow_starter`: kempt follows the starter at its previous release | `check_followed` |
+| Keeping their own setup | `own-setup.sh` | macos, ubuntu | `follow_own_repo`: kempt follows their own repo (`fixtures/own-setup/`), and they edited their rules file | `check_own_setup` |
+| Linux standing in for WSL | `wsl-stand-in.sh` | ubuntu-container | nothing | `check_addresses`, `check_service_skipped` |
+
+Each person's own checks come straight after the line, before `check_kempt`,
+`check_tools`, `check_session` and `open_pages`, so a red in the shared steps
+never hides whether that person's own part worked. The preparation runs
+inside the terminal recording, so the video shows what the person had
+before the line. The person updating from an older install is not here yet:
+nothing a caller's runner can read names each tool's previous release.
 
 ## The steps
 
@@ -30,6 +40,12 @@ step's name.
 | `stock_machine` | Makes the runner look like a person's machine where GitHub's image differs in a way a person would see. Ubuntu: the image's `~/.bash_profile` (stock Ubuntu has none, so login shells read `~/.profile`, where the setup line writes the PATH) is moved into the evidence. macOS: the runner is allowed to control Google Chrome by AppleScript (TCC), standing in for the person clicking OK when macOS asks, since cast opens its window that way; Chrome's quarantine mark is cleared, standing in for the person clicking Open when Gatekeeper asks about an app downloaded from the Internet (the image installs Chrome with Homebrew); and Chrome's `First Run` file is written, standing in for the person clicking Start on Chrome's first-run dialog. Either dialog holds cast's AppleScript until it times out. Runs before the recording. |
 | `prepare_token` | `$SUBAUD_TOKEN` is written to `~/.config/subaud/token` (mode 600), where setup.sh's connect step looks before it asks for a key, then unset, so the tools read the file as a person's do. Runs before the recording. |
 | `run_setup_line` | The line a person pastes, `curl -fsSL https://subaud.tools/setup.sh \| sh -s --`, runs to the end. The script is fetched live once into the evidence folder (a failed fetch fails the step, which a pipe into `sh` could hide), and that saved copy is what runs, read by `sh -s --` as from the pipe. Its output goes straight to the terminal, as a person's does. When it fails, the FAILED line comes straight after the line's own output and quotes its last line, read back from `terminal.cast` (asciinema writes it as it goes; escapes and carriage-return redraws removed): `the setup line failed with exit N: subaud setup: …` for an error of setup.sh's own, or `the setup line stopped with exit N and no message; its last line was: …` when it printed none. The walk's own checks (`after-setup.txt`) follow under the heading `==> the walk's own checks after the failure:`. |
+| `follow_starter` | Already on kempt. kempt's installer (`curl -fsSL https://kempt.tools/install.sh \| sh`, gated, so after `prepare_token`), `kempt init -yes -profile suite https://github.com/subaud-tools/starter.git`, then the checkout (`~/.config/kempt/repo`) put back with `git reset --hard` to the starter's previous release and `kempt apply -yes`, which pulls nothing. The starter has no release tags, so its previous release (`previous_starter`) is the second line of `git log -2 --format=%H -- kempt.toml` in that checkout. |
+| `check_followed` | The line printed "Checking the suite…" (setup.sh's `kempt update` branch, not `kempt init`), kempt's `state.json` still names the starter as its base with no `subaud` layer, and the checkout is at `origin/main`'s head. |
+| `follow_own_repo` | Keeping their own setup. `fixtures/own-setup/` (their kempt repo: profile `mine`, linking `config/own/aliases` to `~/.config/own/aliases` and `claude/CLAUDE.md` to `~/.claude/CLAUDE.md`) is copied outside the home (`$WALK_OWN_REPO`, default `$TMPDIR/walk-own-kempt`) and made a git repo with one commit, standing in for their GitHub repo; kempt's installer and `kempt init -yes -profile mine <that repo>`; then they append `- my own rule, added by hand` to `~/.claude/CLAUDE.md`, through the link into their checkout. setup.sh then takes its `kempt layer add -under subaud` branch. |
+| `check_own_setup` | kempt's state still names their repo as the base, with the starter as the layer `subaud`; `~/.config/own/aliases` and `~/.claude/CLAUDE.md` are still links into their checkout holding every line of the fixture's file; and their own line is still in `~/.claude/CLAUDE.md`. A failure names the file. |
+| `check_addresses` | WSL stand-in. Each tool with a page, started as `<tool> serve` with no `--no-open` (there is no xdg-open), prints its `http://127.0.0.1:<port>` address and its server answers there. |
+| `check_service_skipped` | WSL stand-in. `kempt plan` names every service step it can't set up with why (with no systemd, "(systemd backend requires systemctl)"); with none declared for the machine, the step says so and passes. Its output is kept in `kempt-plan.txt`. |
 | `check_kempt` | `kempt doctor` reports nothing wrong. |
 | `check_tools` | Each core tool (kempt, cast, diazo, galley, muster, creel, billet) runs `<tool> version`, `<tool> login` says the machine is signed in (it exits 0 only when the machine keeps a token), and a new terminal's login shell finds it on PATH. cast and creel have no `login` command (tackle sends a word it doesn't know to cast's picker and creel's popup), so they are only checked to start; the sign-in is the machine's, which the others report. A tool command still running after 60 seconds is stopped and fails the step. |
 | `check_session` | `cast list --json` lists `subaud-start/start`, its pane shows "Get me started with subaud." typed, and `claude` is running under one of the session's panes (it gets 30 seconds to start). The pane capture, the process list and the agent's process line are kept. |
@@ -40,6 +56,27 @@ Homebrew, Google Chrome, node and git, and passwordless sudo. So a walk never
 runs setup.sh's Homebrew or Chrome installs and never meets a sudo password
 prompt (on Ubuntu, apt runs through `sudo -n`). A Mac straight out of the box
 is covered by the virtual Mac walks (PART4), not here.
+
+## The WSL stand-in (`ubuntu-container`)
+
+On the `ubuntu-26.04` runner the workflow starts `ubuntu:26.04`, pinned by
+its index digest, with `docker run -d --init --network host`. It adds only
+what a stock WSL Ubuntu has that the image lacks: `curl`, `ca-certificates`,
+`sudo`, and a user `person` with the runner's uid and passwordless sudo (the
+other walks meet no sudo password either). There is no systemd and no
+xdg-open. The person's home is the runner's `$RUNNER_TEMP/walk-home`; the
+walk's scripts and the recorders are mounted read-only at their runner
+paths, the evidence folder read-write. node and asciinema, which the walk
+itself needs, come from the recorders folder on the walk's PATH, not
+installed into the person's machine. The walk runs inside with
+`docker exec -u person`. The pages are opened as a WSL person opens them,
+from a browser outside: `sh walk/wsl-stand-in.sh pages` runs on the runner
+while the container is up, with `XDG_STATE_HOME` in the mounted home, and
+records `open_pages` into the same `steps.tsv` through the shared network.
+`collect` runs on the runner as for the other systems.
+
+What it can't see: a real WSL machine's sudo password, its Windows browser
+and `/mnt/c`.
 
 What the checks can't see: `login` says the machine keeps a token, not that
 the access service still takes it; the setup line's connect step is what
@@ -55,7 +92,7 @@ artifact `walk-<person>-<system>`, kept 30 days:
   shortened); `terminal.cast` (asciinema) and `terminal.txt` beside it.
 - `pages/<tool>.mp4` and `pages/<tool>.png`, `pages/<tool>.log` (page errors and refused requests), `pages/<tool>.txt` (the text the page showed),
   `pages/pages.json`, and each page server's log.
-- `steps.tsv`, `summary.md`, `setup.sh` (the script the line ran), `setup-out.txt` (when the line failed: what it printed, read back from `terminal.cast`),
+- `steps.tsv`, `summary.md`, `setup.sh` (the script the line ran), `setup-out.txt` (what the line printed, read back from `terminal.cast`), `kempt-install.sh` (kempt's installer, for the people already on kempt), `kempt-plan.txt` (the WSL stand-in),
   `kempt-doctor.txt`, `tools.txt`, `cast-list.json`, `session-pane.txt`, `agent-process.txt`,
   `processes.txt`.
 
@@ -78,8 +115,11 @@ jobs:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
 ```
 
-Pin an exact release tag, never a branch. `systems` is a JSON list of
-`macos` (the `macos-26` runner) and `ubuntu` (`ubuntu-26.04`); one job runs
+Pin an exact release tag, never a branch. `person` is one of the scripts
+above: `new-to-kempt`, `already-on-kempt`, `own-setup` or `wsl-stand-in`.
+`systems` is a JSON list of `macos` (the `macos-26` runner), `ubuntu`
+(`ubuntu-26.04`) and `ubuntu-container` (the WSL stand-in, on
+`ubuntu-26.04`); each person's systems are in the table above. One job runs
 per system, and the Mac minutes are billed to the calling repo (free in a
 public one). A pull request from a fork gets no secret, so its walk stops at
 `prepare_token`.
@@ -95,11 +135,15 @@ WALK_EVIDENCE=<dir> SUBAUD_TOKEN=<token> sh walk/new-to-kempt.sh   # the walk
 WALK_EVIDENCE=<dir> sh walk/new-to-kempt.sh collect                # videos and summary
 ```
 
+Each person runs the same way (`already-on-kempt.sh`, `own-setup.sh`). The
+WSL stand-in runs inside its container, then `pages` on the runner, as the
+workflow does.
+
 The walk needs asciinema 3, node and playwright-core (`WALK_PLAYWRIGHT`, its
 `index.mjs`); `collect` needs agg and ffmpeg. The workflow installs ffmpeg
 after the walk, so the machine is as GitHub made it while the line runs.
 
 `tests/test.sh` checks the steps and the reporting with fake tools and a
 throwaway HOME; CI runs it. The walk itself is proven by
-`.github/workflows/walk-self-test.yml`, which runs the new-to-kempt walk on
-both systems on any pull request that changes `walk/` or `walk.yml`.
+`.github/workflows/walk-self-test.yml`, which walks every person on each of
+their systems on any pull request that changes `walk/` or `walk.yml`.

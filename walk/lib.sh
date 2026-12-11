@@ -56,6 +56,15 @@ WALK_SIZE="120x32"
 WALK_IDLE=5
 # How long a page server gets to write its entry.
 WALK_PAGE_WAIT="${WALK_PAGE_WAIT:-30}"
+# The starter and kempt's installer, for the people already on kempt; kempt's
+# checkout of its base; and the own-setup person's repo and their own edit.
+WALK_STARTER="${WALK_STARTER:-https://github.com/subaud-tools/starter.git}"
+WALK_KEMPT_INSTALL="${WALK_KEMPT_INSTALL:-https://kempt.tools/install.sh}"
+WALK_KEMPT_REPO="${WALK_KEMPT_REPO:-$HOME/.config/kempt/repo}"
+walk_tmp="${TMPDIR:-/tmp}"
+WALK_OWN_REPO="${WALK_OWN_REPO:-${walk_tmp%/}/walk-own-kempt}"
+WALK_OWN_EDIT="- my own rule, added by hand"
+WALK_FIXTURES="${WALK_FIXTURES:-$WALK_LIB_DIR/fixtures}"
 export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_TOOLS WALK_PAGES WALK_NO_LOGIN WALK_CMD_WAIT
 
 # ---- reporting -----------------------------------------------------------------
@@ -257,12 +266,14 @@ run_setup_line() {
   [ ! -f "$cast" ] || from="$(wc -c <"$cast" | tr -d ' ')"
   rc=0
   sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
+  # What the line printed is kept in setup-out.txt, for the failure's one
+  # line and for a person's own checks (which branch of setup.sh it took).
+  out="$WALK_EVIDENCE/setup-out.txt"
+  sleep 1
+  cast_output_since "$cast" "$from" >"$out" 2>/dev/null || : >"$out"
   if [ "$rc" != 0 ]; then
     # The FAILED line, and the step's time in the video, come straight after
     # the line's own words; the walk's checks follow under their own heading.
-    out="$WALK_EVIDENCE/setup-out.txt"
-    sleep 1
-    cast_output_since "$cast" "$from" >"$out" 2>/dev/null || : >"$out"
     walk_record FAIL run_setup_line "$(setup_failed_line "$rc" "$out")"
     printf "==> the walk's own checks after the failure:\n\n"
     walk_after_setup_failed
@@ -474,11 +485,17 @@ agent_under() {
 # a person's `<tool> serve --no-open` does (galley's and muster's stay in the
 # foreground, so all run in the background here), waits for its entry, then
 # pages.mjs opens each in headless Chrome, recording video and a screenshot.
+# open_pages outside: only opens the pages of servers already running, from
+# a browser outside the person's machine (the WSL stand-in's pages mode, on
+# the runner, where no tool is installed).
 open_pages() {
   dir="$WALK_EVIDENCE/pages"
   mkdir -p "$dir"
   state="$(walk_state_dir)"
+  from_outside=0
+  [ "${1:-}" != outside ] || from_outside=1
   for t in $WALK_PAGES; do
+    [ "$from_outside" = 0 ] || break
     command -v "$t" >/dev/null 2>&1 || step_fail open_pages "$t isn't on PATH"
     if [ ! -f "$state/$t/live/serve.json" ]; then
       printf '$ %s serve --no-open\n' "$t"
@@ -498,7 +515,224 @@ open_pages() {
   # shellcheck disable=SC2086  # one word per tool
   node "$WALK_LIB_DIR/pages.mjs" "$dir" $WALK_PAGES || rc=$?
   [ "$rc" = 0 ] || step_fail open_pages "$(cat "$dir/failed.txt" 2>/dev/null || echo "pages.mjs exited $rc")"
-  step_ok open_pages "$(printf '%s' "$WALK_PAGES" | sed 's/ /, /g'): each page opened, showed its first screen, and its server answered every request"
+  where=""
+  [ "$from_outside" = 0 ] || where=", from a browser outside the machine"
+  step_ok open_pages "$(printf '%s' "$WALK_PAGES" | sed 's/ /, /g'): each page opened$where, showed its first screen, and its server answered every request"
+}
+
+# ---- the people's own steps ----------------------------------------------------
+
+# walk_kempt_state: kempt's state.json (XDG_DATA_HOME, else ~/.local/share).
+walk_kempt_state() {
+  case "${XDG_DATA_HOME:-}" in
+    /*) printf '%s\n' "$XDG_DATA_HOME/kempt/state.json" ;;
+    *) printf '%s\n' "$HOME/.local/share/kempt/state.json" ;;
+  esac
+}
+
+# kempt_state_field <field>: from state.json, repo_url, repo_dir, or layers
+# (each layer as name=source-url, space-separated). Prints nothing when the
+# state or the field isn't there.
+kempt_state_field() {
+  f="$(walk_kempt_state)"
+  [ -f "$f" ] || return 0
+  # shellcheck disable=SC2016  # the backticks are JavaScript's
+  node -e '
+const [file, field] = process.argv.slice(1);
+const s = JSON.parse(require("fs").readFileSync(file, "utf8"));
+if (field === "layers") console.log((s.layers || []).map((l) => `${l.name}=${(l.source && (l.source.url || l.source.dir)) || ""}`).join(" "));
+else console.log(s[field] || "");
+' "$f" "$1"
+}
+
+# is_starter <url>: the starter's git url, with or without .git.
+is_starter() {
+  [ "$1" = "$WALK_STARTER" ] || [ "$1" = "${WALK_STARTER%.git}" ]
+}
+
+# install_kempt <step>: kempt's installer, as a person runs it (gated: after
+# prepare_token). Fetched to the evidence, then run, as the setup line is.
+install_kempt() {
+  printf '$ curl -fsSL %s | sh\n' "$WALK_KEMPT_INSTALL"
+  curl -fsSL "$WALK_KEMPT_INSTALL" -o "$WALK_EVIDENCE/kempt-install.sh" ||
+    step_fail "$1" "could not fetch $WALK_KEMPT_INSTALL"
+  sh "$WALK_EVIDENCE/kempt-install.sh" || step_fail "$1" "kempt's installer failed (above)"
+  walk_login_env
+  command -v kempt >/dev/null 2>&1 || step_fail "$1" "kempt's installer ran, but kempt isn't on PATH"
+}
+
+# previous_starter: the starter's previous release, from kempt's checkout of
+# it. The starter has no release tags, so it is the commit before the newest
+# that changed kempt.toml: the second line of git log -2 -- kempt.toml.
+previous_starter() {
+  git -C "$WALK_KEMPT_REPO" log -2 --format=%H -- kempt.toml | sed -n 2p
+}
+
+# follow_starter [commit]: someone already on kempt, following the starter at
+# its previous release (previous_starter, unless a commit is given): kempt's
+# installer, kempt init with the starter's suite profile, then the checkout
+# put back to that commit and applied, which pulls nothing.
+follow_starter() {
+  install_kempt follow_starter
+  printf '$ kempt init -yes -profile suite %s\n' "$WALK_STARTER"
+  kempt init -yes -profile suite "$WALK_STARTER" || step_fail follow_starter "kempt init of the starter failed (above)"
+  commit="${1:-}"
+  [ -n "$commit" ] || commit="$(previous_starter)"
+  [ -n "$commit" ] || step_fail follow_starter "the starter's checkout has no previous change to kempt.toml"
+  printf '$ git -C %s reset --hard %s\n' "$WALK_KEMPT_REPO" "$commit"
+  git -C "$WALK_KEMPT_REPO" reset --hard "$commit" || step_fail follow_starter "could not put the starter's checkout back to $commit"
+  printf '$ kempt apply -yes\n'
+  kempt apply -yes || step_fail follow_starter "kempt apply of the starter at $commit failed (above)"
+  step_ok follow_starter "kempt follows the starter at its previous release, $(printf '%s' "$commit" | cut -c1-12), applied"
+}
+
+# check_followed: the line took setup.sh's update branch ("Checking the
+# suite…", not kempt init), kempt still follows the starter as its base with
+# no subaud layer, and the starter's checkout is at origin/main's head.
+check_followed() {
+  grep -qF "Checking the suite" "$WALK_EVIDENCE/setup-out.txt" 2>/dev/null ||
+    step_fail check_followed "the setup line didn't print \"Checking the suite…\": it didn't take kempt update for a machine that follows the starter"
+  base="$(kempt_state_field repo_url)"
+  is_starter "$base" || step_fail check_followed "kempt's base is ${base:-nothing}, not the starter"
+  for l in $(kempt_state_field layers); do
+    [ "${l%%=*}" != subaud ] || step_fail check_followed "kempt has a subaud layer ($l): the starter was added again under itself"
+  done
+  head="$(git -C "$WALK_KEMPT_REPO" rev-parse HEAD 2>/dev/null)" || head=""
+  want="$(git -C "$WALK_KEMPT_REPO" rev-parse origin/main 2>/dev/null)" || want=""
+  if [ -z "$head" ] || [ "$head" != "$want" ]; then
+    step_fail check_followed "the starter's checkout is at ${head:-nothing}, not origin/main's head ${want:-unknown}"
+  fi
+  step_ok check_followed "the line took kempt update, kempt still follows the starter as its base with no subaud layer, and its checkout is at origin/main ($(printf '%s' "$head" | cut -c1-12))"
+}
+
+# follow_own_repo: someone keeping their own setup. The fixture (their own
+# kempt repo: a dotfile and their Claude Code rules, as links) becomes a git
+# repo with one commit in $WALK_OWN_REPO, outside the home, standing in for
+# their GitHub repo; kempt's installer and kempt init with its profile mine;
+# then their own edit to ~/.claude/CLAUDE.md, through the link into their
+# checkout, as their editor makes it.
+follow_own_repo() {
+  rm -rf "$WALK_OWN_REPO"
+  if ! { mkdir -p "$WALK_OWN_REPO" && cp -R "$WALK_FIXTURES/own-setup/." "$WALK_OWN_REPO/"; }; then
+    step_fail follow_own_repo "could not copy the fixture to $WALK_OWN_REPO"
+  fi
+  printf '$ git init %s && git commit -m "my setup"\n' "$WALK_OWN_REPO"
+  {
+    git -C "$WALK_OWN_REPO" init -q -b main &&
+      git -C "$WALK_OWN_REPO" add -A &&
+      git -C "$WALK_OWN_REPO" -c user.name=walk -c user.email=walk@example.invalid commit -q -m "my setup"
+  } || step_fail follow_own_repo "could not make $WALK_OWN_REPO a git repo"
+  install_kempt follow_own_repo
+  printf '$ kempt init -yes -profile mine %s\n' "$WALK_OWN_REPO"
+  kempt init -yes -profile mine "$WALK_OWN_REPO" || step_fail follow_own_repo "kempt init of their own repo failed (above)"
+  printf '$ echo "%s" >> ~/.claude/CLAUDE.md\n' "$WALK_OWN_EDIT"
+  printf '%s\n' "$WALK_OWN_EDIT" >>"$HOME/.claude/CLAUDE.md" || step_fail follow_own_repo "could not edit ~/.claude/CLAUDE.md"
+  step_ok follow_own_repo "kempt follows their own repo ($WALK_OWN_REPO, profile mine), and they added a line of their own to ~/.claude/CLAUDE.md"
+}
+
+# own_link_ok <target> <from>: the target is still a link to <from> in their
+# checkout ($repo_dir), holding every line of the fixture's file. Prints why
+# not, and returns 1, when it isn't.
+own_link_ok() {
+  if [ ! -L "$1" ]; then
+    printf '%s is no longer a link into their checkout' "$1"
+    return 1
+  fi
+  to="$(readlink "$1")"
+  case "$to" in
+    "$repo_dir/$2") ;;
+    *)
+      printf '%s links to %s, not %s' "$1" "$to" "$repo_dir/$2"
+      return 1
+      ;;
+  esac
+  while IFS= read -r want || [ -n "$want" ]; do
+    [ -z "$want" ] || grep -qxF -- "$want" "$1" || {
+      printf '%s lost the line "%s" of their file' "$1" "$want"
+      return 1
+    }
+  done <"$WALK_FIXTURES/own-setup/$2"
+}
+
+# check_own_setup: kempt still follows their repo as its base, with the
+# starter as the layer subaud; their dotfile and rules file are still links
+# into their checkout with their text; and their own line is still there.
+check_own_setup() {
+  base="$(kempt_state_field repo_url)"
+  [ "$base" = "$WALK_OWN_REPO" ] || step_fail check_own_setup "kempt's base is ${base:-nothing}, not their repo $WALK_OWN_REPO"
+  layer=""
+  for l in $(kempt_state_field layers); do
+    [ "${l%%=*}" != subaud ] || layer="${l#*=}"
+  done
+  is_starter "$layer" || step_fail check_own_setup "kempt has no layer subaud following the starter (layers: $(kempt_state_field layers))"
+  repo_dir="$(kempt_state_field repo_dir)"
+  why="$(own_link_ok "$HOME/.config/own/aliases" config/own/aliases)" || step_fail check_own_setup "$why"
+  why="$(own_link_ok "$HOME/.claude/CLAUDE.md" claude/CLAUDE.md)" || step_fail check_own_setup "$why"
+  grep -qxF -- "$WALK_OWN_EDIT" "$HOME/.claude/CLAUDE.md" ||
+    step_fail check_own_setup "$HOME/.claude/CLAUDE.md lost their own line \"$WALK_OWN_EDIT\""
+  step_ok check_own_setup "kempt follows their repo with the starter as the layer subaud under it; ~/.config/own/aliases and ~/.claude/CLAUDE.md are still links into their checkout with their text, and their own line is kept"
+}
+
+# check_addresses: each tool with a page, started as `<tool> serve` with no
+# --no-open (there is no xdg-open on WSL), prints its loopback address and
+# its server answers there.
+check_addresses() {
+  dir="$WALK_EVIDENCE/pages"
+  mkdir -p "$dir"
+  for t in $WALK_PAGES; do
+    command -v "$t" >/dev/null 2>&1 || step_fail check_addresses "$t isn't on PATH"
+    printf '$ %s serve\n' "$t"
+    nohup "$t" serve >"$dir/$t-serve.log" 2>&1 </dev/null &
+  done
+  seen=""
+  for t in $WALK_PAGES; do
+    n=0
+    while :; do
+      addr="$(grep -o 'http://127\.0\.0\.1:[0-9][0-9]*' "$dir/$t-serve.log" 2>/dev/null | head -n 1)" || addr=""
+      [ -z "$addr" ] || break
+      n=$((n + 1))
+      [ "$n" -le "$WALK_PAGE_WAIT" ] ||
+        step_fail check_addresses "$t serve printed no http://127.0.0.1 address in ${WALK_PAGE_WAIT}s: $(last_line "$dir/$t-serve.log")"
+      sleep 1
+    done
+    cat "$dir/$t-serve.log"
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$addr/" 2>/dev/null)" || code=""
+    case "$code" in
+      [1-5][0-9][0-9]) ;;
+      *) step_fail check_addresses "$t serve printed $addr, but nothing answers there" ;;
+    esac
+    seen="$seen${seen:+, }$t $addr"
+  done
+  step_ok check_addresses "$seen: each serve printed its address and answers there, with no browser to open"
+}
+
+# check_service_skipped: kempt plan names every service step it can't set up
+# with why (with no systemd, kempt's "(systemd backend requires systemctl)").
+check_service_skipped() {
+  out="$WALK_EVIDENCE/kempt-plan.txt"
+  printf '$ kempt plan\n'
+  rc=0
+  walk_run "$out" kempt plan || rc=$?
+  cat "$out"
+  [ "$rc" = 0 ] || step_fail check_service_skipped "kempt plan $(said "$rc" "$out")"
+  services="$(grep -E '^[[:space:]]+[^[:space:]]+ service [^[:space:]]' "$out" | grep -v '✓')" || services=""
+  if [ -z "$services" ]; then
+    step_ok check_service_skipped "no tool declares a service step for this machine, so kempt plan has none to skip"
+    return 0
+  fi
+  printf '%s\n' "$services" | while IFS= read -r line; do
+    case "$line" in
+      *"service "*" ("*")"*) ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done >"$WALK_EVIDENCE/.no-reason"
+  if [ -s "$WALK_EVIDENCE/.no-reason" ]; then
+    bad="$(head -n 1 "$WALK_EVIDENCE/.no-reason" | sed 's/^[[:space:]]*//')"
+    rm -f "$WALK_EVIDENCE/.no-reason"
+    step_fail check_service_skipped "kempt plan names a service it doesn't set up without saying why: $bad"
+  fi
+  rm -f "$WALK_EVIDENCE/.no-reason"
+  step_ok check_service_skipped "kempt plan names each service it can't set up, with why: $(printf '%s' "$services" | sed 's/^[[:space:]]*//' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
 }
 
 # ---- after the walk ------------------------------------------------------------
@@ -666,12 +900,19 @@ walk_main() {
       date +%s >"$WALK_EVIDENCE/.t0"
       person
       ;;
+    pages)
+      # From outside the person's machine (the WSL stand-in's container),
+      # while it is still up: open its pages, already served, recording into
+      # the same steps.tsv. XDG_STATE_HOME points into the person's home.
+      : "${WALK_EVIDENCE:?}"
+      open_pages outside
+      ;;
     collect)
       : "${WALK_EVIDENCE:?}"
       collect
       ;;
     *)
-      printf 'usage: sh %s [collect]\n' "$0" >&2
+      printf 'usage: sh %s [pages|collect]\n' "$0" >&2
       exit 2
       ;;
   esac
