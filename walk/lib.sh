@@ -359,8 +359,10 @@ if (!s) process.exit(1);
 console.log(s.socket || "");
 ' "$list" "$WALK_SESSION")" || step_fail check_session "cast lists no session $WALK_SESSION"
   pane="$WALK_EVIDENCE/session-pane.txt"
-  printf '$ tmux -S %s capture-pane -p -t %s\n' "$socket" "$WALK_SESSION"
-  tmux -S "$socket" capture-pane -p -J -S - -t "=$WALK_SESSION:" >"$pane" 2>&1 || true
+  # cast names a socket by its tmux label (cast-<workspace>), or by its path.
+  case "$socket" in */*) sock_flag=-S ;; *) sock_flag=-L ;; esac
+  printf '$ tmux %s %s capture-pane -p -t %s\n' "$sock_flag" "$socket" "$WALK_SESSION"
+  tmux "$sock_flag" "$socket" capture-pane -p -J -S - -t "=$WALK_SESSION:" >"$pane" 2>&1 || true
   cat "$pane"
   ps -A -o args= >"$WALK_EVIDENCE/processes.txt" 2>&1 || true
   if grep -qF "$WALK_PROMPT" "$pane"; then
