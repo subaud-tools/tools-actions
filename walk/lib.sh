@@ -117,6 +117,51 @@ walk_state_dir() {
 
 # ---- the steps -----------------------------------------------------------------
 
+# stock_machine: makes GitHub's runner look like a person's machine where the
+# image differs in a way that changes what the person would see.
+# - Ubuntu: the image puts a ~/.bash_profile in every home (from /etc/skel,
+#   for nvm); stock Ubuntu has none, so its login shells read ~/.profile,
+#   where the setup line writes the PATH. It is set aside in the evidence.
+# - macOS: cast opens the session's window by AppleScript to Google Chrome,
+#   and macOS asks the person to allow that once (they click OK). No one can
+#   click on a runner, so the walk allows it in TCC beforehand, as GitHub's
+#   image does for Safari: for the runner's agent (the responsible process
+#   of everything a job runs), osascript and bash.
+stock_machine() {
+  case "$(uname -s)" in
+    Linux)
+      if [ -f "$HOME/.bash_profile" ]; then
+        mv "$HOME/.bash_profile" "$WALK_EVIDENCE/runner-bash_profile.txt" ||
+          step_fail stock_machine "could not set aside the runner image's ~/.bash_profile"
+        step_ok stock_machine "set aside the runner image's ~/.bash_profile, which stock Ubuntu doesn't have"
+      else
+        step_ok stock_machine "nothing of the runner image's to set aside"
+      fi
+      ;;
+    Darwin)
+      now="$(date +%s)"
+      allowed=0
+      for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+        for client in /opt/hca/hosted-compute-agent /usr/bin/osascript /bin/bash; do
+          # shellcheck disable=SC2024  # the log is the walk's, written as the walk
+          if sudo -n sqlite3 "$db" "INSERT OR REPLACE INTO access VALUES('kTCCServiceAppleEvents','$client',1,2,3,1,NULL,NULL,0,'com.google.Chrome',NULL,NULL,$now,NULL,NULL,'UNUSED',$now);" \
+            >>"$WALK_EVIDENCE/tcc.log" 2>&1; then
+            allowed=$((allowed + 1))
+          fi
+        done
+      done
+      sudo -n killall tccd >/dev/null 2>&1 || true
+      killall tccd >/dev/null 2>&1 || true
+      if [ "$allowed" -gt 0 ]; then
+        step_ok stock_machine "allowed the runner to control Google Chrome by AppleScript, as a person clicks OK when macOS asks"
+      else
+        step_ok stock_machine "could not allow the runner to control Google Chrome (tcc.log): cast's window may not open"
+      fi
+      ;;
+    *) step_ok stock_machine "nothing of the runner image's to set aside" ;;
+  esac
+}
+
 # prepare_token: the test account's token where setup.sh's connect step looks
 # before it asks for a key, so the line runs with no key. $SUBAUD_TOKEN is then
 # unset: every tool reads it before the file, and the walk checks the file.
@@ -175,7 +220,7 @@ check_tools() {
     tee -a "$out" <"$out.tmp"
     [ "$rc" = 0 ] || step_fail check_tools "$t login says this machine isn't signed in: $(last_line "$out.tmp")"
     walk_new_terminal "command -v $t" >>"$out" 2>&1 ||
-      step_fail check_tools "a new terminal doesn't find $t: the setup line's PATH lines didn't reach its login shell"
+      step_fail check_tools "a new terminal ($login_shell -l) doesn't find $t: the setup line's PATH lines didn't reach its login shell"
     seen="$seen${seen:+, }$v"
   done
   rm -f "$out.tmp"
@@ -300,7 +345,7 @@ collect() {
     rm -f "$tf"
     if [ -n "$leaked" ]; then
       printf '%s\n' "$leaked" | while IFS= read -r f; do rm -f "$f"; done
-      problems="${problems}- the token was found in $(printf '%s' "$leaked" | wc -l | tr -d ' ') evidence file(s), removed\n"
+      problems="${problems}- the token was found in $(printf '%s\n' "$leaked" | wc -l | tr -d ' ') evidence file(s), removed\n"
     fi
   fi
 
@@ -385,6 +430,7 @@ walk_main() {
   case "${1:-}" in
     "")
       walk_begin
+      stock_machine
       prepare_token
       walk_record_terminal
       ;;

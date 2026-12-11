@@ -27,6 +27,7 @@ step's name.
 
 | Step | What it checks |
 |---|---|
+| `stock_machine` | Makes the runner look like a person's machine where GitHub's image differs in a way a person would see. Ubuntu: the image's `~/.bash_profile` (stock Ubuntu has none, so login shells read `~/.profile`, where the setup line writes the PATH) is moved into the evidence. macOS: the runner is allowed to control Google Chrome by AppleScript (TCC), standing in for the person clicking OK when macOS asks, since cast opens its window that way. Runs before the recording. |
 | `prepare_token` | `$SUBAUD_TOKEN` is written to `~/.config/subaud/token` (mode 600), where setup.sh's connect step looks before it asks for a key, then unset, so the tools read the file as a person's do. Runs before the recording. |
 | `run_setup_line` | `curl -fsSL https://subaud.tools/setup.sh \| sh -s --`, fetched live as a person copies it, runs to the end. A copy of the script is kept. |
 | `check_kempt` | `kempt doctor` reports nothing wrong. |

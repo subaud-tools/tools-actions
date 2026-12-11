@@ -41,8 +41,11 @@ tool() {
 }
 
 # run <function> [args]: runs it as a walk step would, output in $W/out.
+# GitHub's runners set XDG_CONFIG_HOME and friends; the walk's tools follow
+# them, so the tests clear them to keep everything in the fresh HOME.
 run() {
-  HOME="$W/home" WALK_EVIDENCE="$W/ev" PATH="$W/home/.local/bin:$PATH" \
+  env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME -u SUBAUD_HOME \
+    HOME="$W/home" WALK_EVIDENCE="$W/ev" PATH="$W/home/.local/bin:$PATH" \
     sh "$W/person.sh" "$@" >"$W/out" 2>&1
 }
 
@@ -64,6 +67,18 @@ SUBAUD_TOKEN='' run prepare_token
 rc=$?
 [ "$rc" = 1 ] && grep -q '^FAIL	prepare_token	.*SUBAUD_TOKEN is empty' "$W/ev/steps.tsv" &&
   ok "an empty token stops the walk at prepare_token" || fail "empty token (rc=$rc): $(cat "$W/out")"
+
+echo "stock_machine"
+# Linux only: on a Mac, stock_machine writes macOS's TCC databases with sudo.
+if [ "$(uname -s)" = Linux ]; then
+  fresh
+  run stock_machine
+  rc=$?
+  [ "$rc" = 0 ] && [ ! -e "$W/home/.bash_profile" ] && [ -e "$W/ev/runner-bash_profile.txt" ] &&
+    ok "the runner image's ~/.bash_profile is set aside into the evidence" || fail "stock_machine (rc=$rc): $(cat "$W/out")"
+else
+  echo "  SKIP stock_machine (Linux only)"
+fi
 
 echo "check_kempt"
 fresh
