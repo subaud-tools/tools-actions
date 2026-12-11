@@ -24,6 +24,9 @@
 #   WALK_SYSTEM     the system's name, for the summary (default: uname -s)
 #   WALK_SETUP_URL  the setup line's script (default: https://subaud.tools/setup.sh)
 #   WALK_ASCIINEMA, WALK_AGG, WALK_FFMPEG   the recorders (default: on PATH)
+#   WALK_NODE       the node the walk's own commands run (default: on PATH);
+#                   in the WSL stand-in's container, the runner's, kept off
+#                   the person's PATH
 #   WALK_PLAYWRIGHT playwright-core's index.mjs, for pages.mjs
 #   WALK_CHROME     Chrome's executable (default: playwright's chrome channel)
 
@@ -35,6 +38,7 @@ WALK_SETUP_URL="${WALK_SETUP_URL:-https://subaud.tools/setup.sh}"
 WALK_ASCIINEMA="${WALK_ASCIINEMA:-asciinema}"
 WALK_AGG="${WALK_AGG:-agg}"
 WALK_FFMPEG="${WALK_FFMPEG:-ffmpeg}"
+WALK_NODE="${WALK_NODE:-node}"
 # The core tools, each checked to start and be signed in, and the ones of them
 # that serve a page (creel has none: it is a masked popup).
 WALK_TOOLS="${WALK_TOOLS:-kempt cast diazo galley muster creel billet}"
@@ -66,7 +70,7 @@ WALK_OWN_REPO="${WALK_OWN_REPO:-${walk_tmp%/}/walk-own-kempt}"
 WALK_OWN_EDIT="- my own rule, added by hand"
 WALK_CLAUDE_INSTALL="${WALK_CLAUDE_INSTALL:-https://claude.ai/install.sh}"
 WALK_FIXTURES="${WALK_FIXTURES:-$WALK_LIB_DIR/fixtures}"
-export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_TOOLS WALK_PAGES WALK_NO_LOGIN WALK_CMD_WAIT
+export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_NODE WALK_TOOLS WALK_PAGES WALK_NO_LOGIN WALK_CMD_WAIT
 
 # ---- reporting -----------------------------------------------------------------
 
@@ -290,7 +294,7 @@ run_setup_line() {
 # Prints nothing when the recording isn't there.
 cast_output_since() {
   [ -f "$1" ] || return 0
-  node -e '
+  "$WALK_NODE" -e '
 const fs = require("fs");
 const [file, from] = process.argv.slice(1);
 const buf = fs.readFileSync(file);
@@ -423,7 +427,7 @@ check_session() {
   walk_run "$list" cast list --json || rc=$?
   cat "$list"
   [ "$rc" = 0 ] || step_fail check_session "cast list --json $(said "$rc" "$list")"
-  socket="$(node -e '
+  socket="$("$WALK_NODE" -e '
 const [file, name] = process.argv.slice(1);
 const s = (JSON.parse(require("fs").readFileSync(file, "utf8")).sessions || []).find((x) => x.name === name);
 if (!s) process.exit(1);
@@ -551,7 +555,7 @@ open_pages() {
   done
   rc=0
   # shellcheck disable=SC2086  # one word per tool
-  node "$WALK_LIB_DIR/pages.mjs" "$dir" $WALK_PAGES || rc=$?
+  "$WALK_NODE" "$WALK_LIB_DIR/pages.mjs" "$dir" $WALK_PAGES || rc=$?
   [ "$rc" = 0 ] || step_fail open_pages "$(cat "$dir/failed.txt" 2>/dev/null || echo "pages.mjs exited $rc")"
   where=""
   [ "$from_outside" = 0 ] || where=", from a browser outside the machine"
@@ -575,7 +579,7 @@ kempt_state_field() {
   f="$(walk_kempt_state)"
   [ -f "$f" ] || return 0
   # shellcheck disable=SC2016  # the backticks are JavaScript's
-  node -e '
+  "$WALK_NODE" -e '
 const [file, field] = process.argv.slice(1);
 const s = JSON.parse(require("fs").readFileSync(file, "utf8"));
 if (field === "layers") console.log((s.layers || []).map((l) => `${l.name}=${(l.source && (l.source.url || l.source.dir)) || ""}`).join(" "));
@@ -719,65 +723,64 @@ check_own_setup() {
   step_ok check_own_setup "kempt follows their repo with the starter as the layer subaud under it; ~/.config/own/aliases and ~/.claude/CLAUDE.md are still links into their checkout with their text, and their own line is kept"
 }
 
-# serve_entry_base <tool>: the address in a running page server's entry
-# (<state>/<tool>/live/serve.json), or nothing.
-serve_entry_base() {
-  f="$(walk_state_dir)/$1/live/serve.json"
-  [ -f "$f" ] || return 0
-  node -e '
-const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-const b = e.local || e.base || (e.url ? new URL(e.url).origin : "");
-console.log(b.replace(/\/+$/, ""));
-' "$f" 2>/dev/null || true
+# check_clean_path: before the line, the person's shell finds none of the
+# walk's own tools (node, asciinema, agg): the WSL stand-in's container must
+# be the plain machine, with the walk's tools only on its own commands.
+check_clean_path() {
+  found=""
+  for c in node asciinema agg; do
+    p="$(command -v "$c" 2>/dev/null)" || p=""
+    [ -z "$p" ] || found="$found${found:+, }$p"
+  done
+  [ -z "$found" ] || step_fail check_clean_path "the person's shell finds the walk's own tools before the line: $found"
+  step_ok check_clean_path "the person's shell finds no node, asciinema or agg before the line"
 }
 
-# check_addresses: each tool with a page, started as `<tool> serve` with no
-# --no-open (there is no xdg-open on WSL), prints its loopback address and
-# its server answers there. A tool whose page is already served (as
-# open_pages finds it: the setup line or the agent's session started it) is
-# not started again: its entry's address is checked to answer.
+# check_addresses: each tool with a page, started as a person starts it,
+# `<tool> serve` with no --no-open (there is no xdg-open on WSL), even one
+# already serving: within $WALK_PAGE_WAIT seconds it prints a loopback
+# address (its own, or the running server's, as "is running: <addr>"), and
+# a server answers there. Every tool is checked; the step fails naming each
+# that didn't, with what it printed.
 check_addresses() {
   dir="$WALK_EVIDENCE/pages"
   mkdir -p "$dir"
-  running=""
   for t in $WALK_PAGES; do
     command -v "$t" >/dev/null 2>&1 || step_fail check_addresses "$t isn't on PATH"
-    b="$(serve_entry_base "$t")"
-    if [ -n "$b" ]; then
-      running="$running $t"
-      printf '%s\n' "$b" >"$dir/$t-serve.log"
-      continue
-    fi
     printf '$ %s serve\n' "$t"
     nohup "$t" serve >"$dir/$t-serve.log" 2>&1 </dev/null &
   done
   seen=""
+  bad=""
   for t in $WALK_PAGES; do
     n=0
+    addr=""
     while :; do
       addr="$(grep -o 'http://127\.0\.0\.1:[0-9][0-9]*' "$dir/$t-serve.log" 2>/dev/null | head -n 1)" || addr=""
       [ -z "$addr" ] || break
       n=$((n + 1))
-      [ "$n" -le "$WALK_PAGE_WAIT" ] ||
-        step_fail check_addresses "$t serve printed no http://127.0.0.1 address in ${WALK_PAGE_WAIT}s: $(last_line "$dir/$t-serve.log")"
+      [ "$n" -le "$WALK_PAGE_WAIT" ] || break
       sleep 1
     done
     cat "$dir/$t-serve.log"
+    if [ -z "$addr" ]; then
+      bad="$bad${bad:+; }$t serve printed no http://127.0.0.1 address in ${WALK_PAGE_WAIT}s: $(last_line "$dir/$t-serve.log")"
+      continue
+    fi
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$addr/" 2>/dev/null)" || code=""
     case "$code" in
-      [1-5][0-9][0-9]) ;;
-      *) step_fail check_addresses "$t serve printed $addr, but nothing answers there" ;;
-    esac
-    case " $running " in
-      *" $t "*) seen="$seen${seen:+, }$t $addr (already serving)" ;;
-      *) seen="$seen${seen:+, }$t $addr" ;;
+      [1-5][0-9][0-9]) seen="$seen${seen:+, }$t $addr" ;;
+      *) bad="$bad${bad:+; }$t serve printed $addr, but nothing answers there" ;;
     esac
   done
-  step_ok check_addresses "$seen: each serve printed its address (or was already serving there) and answers there, with no browser to open"
+  [ -z "$bad" ] || step_fail check_addresses "$bad"
+  step_ok check_addresses "$seen: each serve printed its address and answers there, with no browser to open"
 }
 
 # check_service_skipped: kempt plan names every service step it can't set up
-# with why (with no systemd, kempt's "(systemd backend requires systemctl)").
+# with kempt's reason for it: "(skipped: <only-clause>)" for one declared for
+# another system, or a backend's "(… requires …)" (with no systemd, "(systemd
+# backend requires systemctl)"). Anything else (a failure, a change) fails.
 check_service_skipped() {
   out="$WALK_EVIDENCE/kempt-plan.txt"
   printf '$ kempt plan\n'
@@ -794,14 +797,14 @@ check_service_skipped() {
   fi
   printf '%s\n' "$services" | while IFS= read -r line; do
     case "$line" in
-      *" service"*"("*")"*) ;;
+      *" service"*"(skipped: "*")"* | *" service"*"("*" requires "*")"*) ;;
       *) printf '%s\n' "$line" ;;
     esac
   done >"$WALK_EVIDENCE/.no-reason"
   if [ -s "$WALK_EVIDENCE/.no-reason" ]; then
     bad="$(head -n 1 "$WALK_EVIDENCE/.no-reason" | sed 's/^[[:space:]]*//')"
     rm -f "$WALK_EVIDENCE/.no-reason"
-    step_fail check_service_skipped "kempt plan names a service it doesn't set up without saying why: $bad"
+    step_fail check_service_skipped "kempt plan names a service it neither sets up nor skips with kempt's reason (skipped: … or … requires …): $bad"
   fi
   rm -f "$WALK_EVIDENCE/.no-reason"
   step_ok check_service_skipped "kempt plan names each service it can't set up, with why: $(printf '%s' "$services" | sed 's/^[[:space:]]*//' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
@@ -812,7 +815,7 @@ check_service_skipped() {
 # video_time <cast> <seconds>: where a time in the walk falls in agg's video,
 # which shortens every pause to $WALK_IDLE seconds.
 video_time() {
-  node -e '
+  "$WALK_NODE" -e '
 const [file, at, limit] = process.argv.slice(1);
 const lines = require("fs").readFileSync(file, "utf8").split("\n").filter(Boolean);
 const head = JSON.parse(lines[0]);
@@ -936,7 +939,7 @@ walk_begin() {
   export WALK_EVIDENCE
   : >"$WALK_EVIDENCE/steps.tsv"
   date +%s >"$WALK_EVIDENCE/.t0"
-  for c in "$WALK_ASCIINEMA" node curl; do
+  for c in "$WALK_ASCIINEMA" "$WALK_NODE" curl; do
     command -v "$c" >/dev/null 2>&1 || step_fail walk "$c is needed to run a walk and isn't on PATH"
   done
   TERM=xterm-256color

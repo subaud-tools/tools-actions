@@ -20,7 +20,7 @@ Each person is one script, built from the steps in `lib.sh`:
 | New to kempt | `new-to-kempt.sh` | macos, ubuntu | nothing | none |
 | Already on kempt | `already-on-kempt.sh` | macos, ubuntu | `follow_starter`: kempt follows the starter at its previous release | `check_followed` |
 | Keeping their own setup | `own-setup.sh` | macos, ubuntu | `follow_own_repo`: kempt follows their own repo (`fixtures/own-setup/`), and they edited their rules file | `check_own_setup` |
-| Linux standing in for WSL | `wsl-stand-in.sh` | ubuntu-container | nothing | `check_addresses`, `check_service_skipped` |
+| Linux standing in for WSL | `wsl-stand-in.sh` | ubuntu-container | nothing (`check_clean_path` first) | `check_service_skipped`, `check_addresses` |
 
 Each person's own checks come straight after the line, before `check_kempt`,
 `check_tools`, `check_session` and `open_pages`, so a red in the shared steps
@@ -44,8 +44,9 @@ step's name.
 | `check_followed` | The line printed "Checking the suite…" (setup.sh's `kempt update` branch, not `kempt init`), kempt's `state.json` still names the starter as its base with no `subaud` layer, and the checkout is at `origin/main`'s head. |
 | `follow_own_repo` | Keeping their own setup. `fixtures/own-setup/` (their kempt repo: profile `mine`, linking `config/own/aliases` to `~/.config/own/aliases` and `claude/CLAUDE.md` to `~/.claude/CLAUDE.md`) is copied outside the home (`$WALK_OWN_REPO`, default `$TMPDIR/walk-own-kempt`) and made a git repo with one commit, standing in for their GitHub repo; Claude Code's installer (someone keeping their Claude Code rules has it, and kempt links nothing into `~/.claude` without it); kempt's installer and `kempt init -yes -profile mine <that repo>`; then they append `- my own rule, added by hand` to `~/.claude/CLAUDE.md`, through the link into their checkout. setup.sh then takes its `kempt layer add -under subaud` branch. |
 | `check_own_setup` | kempt's state still names their repo as the base, with the starter as the layer `subaud`; `~/.config/own/aliases` and `~/.claude/CLAUDE.md` are still links into their checkout holding every line of the fixture's file; and their own line is still in `~/.claude/CLAUDE.md`. A failure names the file. |
-| `check_addresses` | WSL stand-in. Each tool with a page, started as `<tool> serve` with no `--no-open` (there is no xdg-open), prints its `http://127.0.0.1:<port>` address and its server answers there. A tool already serving its page (its entry is there, as `open_pages` finds it) isn't started again: its entry's address is checked to answer, and the line says "already serving". |
-| `check_service_skipped` | WSL stand-in. `kempt plan` names every service step it can't set up with why (with no systemd, "(systemd backend requires systemctl)"; one declared for another system, such as cast's `only = darwin`, "(skipped: os != darwin)"); with none declared for the machine, the step says so and passes. Its output is kept in `kempt-plan.txt`. |
+| `check_addresses` | WSL stand-in. Each tool with a page, started as `<tool> serve` with no `--no-open` (there is no xdg-open), prints a `http://127.0.0.1:<port>` address within 30 seconds (its own, or the running server's, as "is running: <addr>") and a server answers there. Every tool's serve is run, even one already serving; the step fails naming each that printed no usable address, with what it printed. |
+| `check_clean_path` | WSL stand-in, before the line. The person's shell finds none of the walk's own tools (node, asciinema, agg). |
+| `check_service_skipped` | WSL stand-in. `kempt plan` names every service step it can't set up with kempt's reason, `(skipped: …)` or a backend's `(… requires …)`; any other service line (a failure, a change) fails the step (with no systemd, "(systemd backend requires systemctl)"; one declared for another system, such as cast's `only = darwin`, "(skipped: os != darwin)"); with none declared for the machine, the step says so and passes. Its output is kept in `kempt-plan.txt`. |
 | `check_kempt` | `kempt doctor` reports nothing wrong. |
 | `check_tools` | Each core tool (kempt, cast, diazo, galley, muster, creel, billet) runs `<tool> version`, `<tool> login` says the machine is signed in (it exits 0 only when the machine keeps a token), and a new terminal's login shell finds it on PATH. cast and creel have no `login` command (tackle sends a word it doesn't know to cast's picker and creel's popup), so they are only checked to start; the sign-in is the machine's, which the others report. A tool command still running after 60 seconds is stopped and fails the step. |
 | `check_session` | `cast list --json` lists `subaud-start/start`, its pane shows "Get me started with subaud." typed, and `claude` is running under one of the session's panes (it gets 30 seconds to start). The pane capture, the process list and the agent's process line are kept. |
@@ -69,8 +70,10 @@ which makes no login). There is no systemd and no
 xdg-open. The person's home is the runner's `$RUNNER_TEMP/walk-home`; the
 walk's scripts and the recorders are mounted read-only at their runner
 paths, the evidence folder read-write. node and asciinema, which the walk
-itself needs, come from the recorders folder on the walk's PATH, not
-installed into the person's machine. The walk runs inside with
+itself needs, come from the recorders folder and are named only on the
+walk's own commands (`WALK_NODE`, `WALK_ASCIINEMA`): the setup line and the
+person's checks run with the person's own PATH, and `check_clean_path`
+checks that it finds neither before the line. The walk runs inside with
 `docker exec -u person`. The pages are opened as a WSL person opens them,
 from a browser outside: `sh walk/wsl-stand-in.sh pages` runs on the runner
 while the container is up, with `XDG_STATE_HOME` in the mounted home, and

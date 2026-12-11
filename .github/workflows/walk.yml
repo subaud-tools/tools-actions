@@ -106,7 +106,8 @@ jobs:
           bin/asciinema --version
           bin/agg --version
           # In the container the walk itself needs node, which the person's
-          # machine doesn't have: the runner's, from this folder on its PATH.
+          # machine doesn't have: the runner's, from this folder, named by
+          # WALK_NODE on the walk's own commands and never on the person's PATH.
           if [ "$SYSTEM" = ubuntu-container ]; then cp -L "$(command -v node)" bin/node; fi
           npm install --silent --no-save --no-audit --no-fund --ignore-scripts --prefix "$WALK_TOOLS_DIR/node" "playwright-core@${PLAYWRIGHT_CORE_VERSION}"
           # Playwright records page video with its own ffmpeg build; kept out
@@ -165,7 +166,8 @@ jobs:
           rc=0
           docker exec -u person -w /home/person \
             -e HOME=/home/person -e USER=person -e LOGNAME=person -e SHELL=/bin/bash -e LANG=C.UTF-8 \
-            -e PATH="$WALK_TOOLS_DIR/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -e PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            -e WALK_NODE="$WALK_TOOLS_DIR/bin/node" \
             -e WALK_EVIDENCE -e WALK_PERSON -e WALK_SYSTEM -e WALK_ASCIINEMA -e SUBAUD_TOKEN \
             walk sh "$src/walk/$PERSON.sh" || rc=$?
           [ "$rc" = 0 ] || exit "$rc"

@@ -16,9 +16,10 @@ set -eu
 . "$(dirname -- "$0")/lib.sh"
 
 person() {
+  check_clean_path
   run_setup_line
-  check_addresses
   check_service_skipped
+  check_addresses
   check_kempt
   check_tools
   check_session

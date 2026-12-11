@@ -351,13 +351,34 @@ rc=$?
   ok "a serve that printed no address fails naming the tool" || fail "no address (rc=$rc): $(cat "$W/out")"
 
 fresh
-mkdir -p "$W/home/.local/state/alpha/live"
-printf '{"url":"http://127.0.0.1:5555/?t=x"}' >"$W/home/.local/state/alpha/live/serve.json"
-tool alpha 'echo "waiting forever" >&2; sleep 30'
+tool alpha 'echo "alpha serve is running: http://127.0.0.1:5555"'
+tool beta 'echo "beta: another daemon holds serve.lock; waiting to take over" >&2; sleep 30'
 tool curl 'printf 200'
-WALK_PAGES="alpha" WALK_PAGE_WAIT=1 run check_addresses &&
-  grep -q '^==> ok check_addresses: alpha http://127.0.0.1:5555 (already serving)' "$W/out" && ! grep -qF '$ alpha serve' "$W/out" &&
-  ok "a page already served isn't started again: its entry's address is checked" || fail "already serving: $(cat "$W/out")"
+WALK_PAGES="alpha beta" WALK_PAGE_WAIT=1 run check_addresses
+rc=$?
+[ "$rc" = 1 ] && grep -qF '$ alpha serve' "$W/out" && grep -qF '$ beta serve' "$W/out" &&
+  grep -q '^==> FAILED check_addresses: beta serve printed no http://127.0.0.1 address in 1s: beta: another daemon holds serve.lock' "$W/out" &&
+  ! grep -q 'FAILED check_addresses:.*alpha' "$W/out" &&
+  ok "every tool's serve is run, one already running passes on its address, one that prints none fails naming it" || fail "serve each (rc=$rc): $(cat "$W/out")"
+
+echo "check_clean_path"
+fresh
+env -u XDG_CONFIG_HOME HOME="$W/home" WALK_EVIDENCE="$W/ev" PATH="$W/home/.local/bin:/usr/bin:/bin" \
+  sh "$W/person.sh" check_clean_path >"$W/out" 2>&1
+rc=$?
+if command -v /usr/bin/node /bin/node >/dev/null 2>&1; then
+  echo "  SKIP the clean-path pass case (this machine has node in /usr/bin or /bin)"
+else
+  [ "$rc" = 0 ] && grep -q '^==> ok check_clean_path: the person.s shell finds no node' "$W/out" &&
+    ok "a person's PATH with none of the walk's tools passes" || fail "clean path (rc=$rc): $(cat "$W/out")"
+fi
+fresh
+tool node 'exit 0'
+env -u XDG_CONFIG_HOME HOME="$W/home" WALK_EVIDENCE="$W/ev" PATH="$W/home/.local/bin:/usr/bin:/bin" \
+  sh "$W/person.sh" check_clean_path >"$W/out" 2>&1
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED check_clean_path: the person's shell finds the walk's own tools before the line: $W/home/.local/bin/node" "$W/out" &&
+  ok "node on the person's PATH before the line fails naming it" || fail "node found (rc=$rc): $(cat "$W/out")"
 
 echo "check_service_skipped"
 fresh
@@ -379,10 +400,17 @@ run check_service_skipped &&
   ok "no service declared passes, saying so" || fail "no service: $(cat "$W/out")"
 
 fresh
+tool kempt 'printf "package x\n  ! service tools.x.serve (failed: exit 1)\n0 changes, 3 ok, 0 skipped, 1 blocked\n"'
+run check_service_skipped
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_service_skipped: kempt plan names a service it neither sets up nor skips with kempt's reason .*: ! service tools.x.serve (failed: exit 1)" "$W/out" &&
+  ok "a service that failed, not skipped, fails" || fail "failed service (rc=$rc): $(cat "$W/out")"
+
+fresh
 tool kempt 'printf "package x\n  ! service tools.x.serve\n0 changes, 3 ok, 0 skipped, 1 blocked\n"'
 run check_service_skipped
 rc=$?
-[ "$rc" = 1 ] && grep -q "^==> FAILED check_service_skipped: kempt plan names a service it doesn't set up without saying why: ! service tools.x.serve" "$W/out" &&
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_service_skipped: kempt plan names a service it neither sets up nor skips with kempt's reason .*: ! service tools.x.serve$" "$W/out" &&
   ok "a service named with no reason fails" || fail "no reason (rc=$rc): $(cat "$W/out")"
 
 echo "video_time and the summary"
