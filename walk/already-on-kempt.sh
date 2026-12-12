@@ -1,8 +1,9 @@
 #!/bin/sh
 # walk/already-on-kempt.sh: someone already on kempt, following the starter
-# at its previous release. Before the line, kempt's installer and kempt init
-# with the starter, put back to the commit before the newest change to its
-# kempt.toml and applied. The line takes kempt update; the walk checks it
+# at its previous release. Before the line, kempt's installer, the starter
+# cloned at the commit before the newest change to its kempt.toml, and kempt
+# init with it, which applies that commit and never main. The line takes
+# kempt update; the walk checks it
 # still follows the starter, now at its newest commit.
 #
 #   WALK_EVIDENCE=<dir> SUBAUD_TOKEN=<token> sh walk/already-on-kempt.sh

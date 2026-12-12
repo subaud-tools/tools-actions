@@ -4,7 +4,8 @@ name: Walk self-test
 # workflow, called from this branch, walks each person on their systems:
 # new-to-kempt, already-on-kempt, own-setup and updating on macos and ubuntu
 # (updating from each core tool's release before latest), and
-# wsl-stand-in on ubuntu-container.
+# wsl-stand-in on ubuntu-container, once as is and once following the
+# starter's main as a starter_ref (kempt init with no git on the machine).
 # And with-a-build: new-to-kempt on macos and ubuntu with a pull request's
 # build put in place (walk.yml's build input) of kempt (before the line and
 # after it), muster and cast (after it; cast's opens the person's session
@@ -70,6 +71,17 @@ jobs:
     with:
       person: wsl-stand-in
       systems: '["ubuntu-container"]'
+    secrets:
+      SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
+
+  # The WSL stand-in following a starter branch (main): its container has no
+  # git until follow_starter_ref installs it, as setup.sh does, for kempt init.
+  wsl-stand-in-starter-ref:
+    uses: ./.github/workflows/walk.yml
+    with:
+      person: wsl-stand-in
+      systems: '["ubuntu-container"]'
+      starter_ref: main
     secrets:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
 

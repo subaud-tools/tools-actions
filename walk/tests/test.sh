@@ -319,6 +319,37 @@ rc=$?
 [ "$rc" = 1 ] && grep -q "^==> FAILED check_followed: the starter's checkout is at .*, not origin/main's head" "$W/out" &&
   ok "a checkout behind origin/main fails" || fail "behind (rc=$rc): $(cat "$W/out")"
 
+echo "follow_starter_ref: git"
+# A machine with no git (the WSL stand-in's container): every command but
+# git, apt-get and sudo, which are fakes. sudo -n runs its command; apt-get
+# logs, and its install puts a fake git in place.
+fresh
+mkdir -p "$W/nogit"
+for f in /bin/* /usr/bin/*; do
+  case "${f##*/}" in git | apt-get | sudo) continue ;; esac
+  [ -e "$W/nogit/${f##*/}" ] || ln -s "$f" "$W/nogit/${f##*/}"
+done
+tool sudo '[ "$1" = -n ] && shift; "$@"'
+tool apt-get 'echo "apt-get $*" >>"$HOME/apt.log"; case " $* " in *" install "*) printf "#!/bin/sh\necho git\n" >"$HOME/.local/bin/git"; chmod +x "$HOME/.local/bin/git";; esac'
+nogit() { env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME HOME="$W/home" WALK_EVIDENCE="$W/ev" PATH="$W/home/.local/bin:$W/nogit" "$W/nogit/sh" "$W/person.sh" "$@" >"$W/out" 2>&1; }
+nogit git_installed
+rc=$?
+if [ "$(id -u)" = 0 ]; then as=""; else as="sudo -n "; fi
+[ "$rc" = 0 ] && grep -qx 'apt-get update -qq' "$W/home/apt.log" && grep -qx 'apt-get install -y -qq git' "$W/home/apt.log" &&
+  grep -qF "git isn't installed (stock WSL Ubuntu ships it): installing it as setup.sh does" "$W/out" &&
+  grep -qxF "\$ ${as}apt-get update && ${as}apt-get install -y git" "$W/out" &&
+  ok "with no git, git is installed with apt-get as setup.sh installs it, with a line saying so" || fail "no git (rc=$rc): $(cat "$W/out")"
+: >"$W/home/apt.log"
+nogit git_installed
+[ ! -s "$W/home/apt.log" ] && ok "with git there, nothing is installed" || fail "git there: $(cat "$W/home/apt.log")"
+rm "$W/home/.local/bin/git"
+tool apt-get 'exit 100'
+nogit git_installed
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED follow_starter_ref: apt-get update, to install git, failed (above)" "$W/out" &&
+  ok "git that can't be installed fails follow_starter_ref, saying why" || fail "apt fails (rc=$rc): $(cat "$W/out")"
+rm -rf "$W/nogit"
+
 echo "follow_starter_ref"
 # The fake starter gets a branch with one commit; main then moves on.
 branch() {
@@ -374,6 +405,62 @@ WALK_STARTER_REF=feat run follow_starter_ref &&
   [ "$(git -C "$W/home/.config/kempt/repo" rev-parse HEAD)" = "$(git -C "$W/starter.git" rev-parse feat)" ] &&
   ok "with kempt's build in place, kempt's first init with the starter is the build's, not the installer's" || fail "ref with build: $(cat "$W/out")"
 
+echo "follow_starter"
+# The fake starter's main moves on to c3; its previous release is c2. The
+# fake kempt init does what kempt's does to a checkout it reuses (origin must
+# be the URL; fetch, then fast-forward to the upstream) and logs the
+# kempt.toml it applied.
+# installer_kempt: a fake installer (curl writes it) and that fake kempt.
+installer_kempt() {
+  tool curl 'for a; do [ "$prev" = -o ] && echo ": installer" >"$a"; prev="$a"; done'
+  tool kempt '[ "$1" = version ] && { echo "kempt 0.134.0 (abc1234, 2026-12-13)"; exit 0; }
+[ "$1" = init ] || exit 0
+d="$HOME/.config/kempt/repo"
+[ "$(git -C "$d" remote get-url origin)" = "$5" ] || { echo "not the origin"; exit 1; }
+git -C "$d" fetch --quiet
+[ "$(git -C "$d" rev-list --count "HEAD..@{u}")" = 0 ] || git -C "$d" merge --ff-only --quiet "@{u}"
+echo "applied $(cat "$d/kempt.toml")" >>"$HOME/kempt.log"'
+}
+branch
+rm -rf "$W/home/.config/kempt/repo" "$W/home/.local/share/kempt"
+installer_kempt
+c2="$(git -C "$W/starter.git" rev-parse main~1)"
+WALK_STARTER="$W/starter.git" run follow_starter
+rc=$?
+repo="$W/home/.config/kempt/repo"
+[ "$rc" = 0 ] && [ "$(cat "$W/home/kempt.log")" = "applied 2" ] && [ "$(git -C "$repo" rev-parse HEAD)" = "$c2" ] &&
+  grep -q '^==> ok follow_starter: kempt follows the starter at its previous release' "$W/out" &&
+  ok "kempt init applies the previous release, never main, and leaves the checkout there" || fail "follow_starter (rc=$rc): $(cat "$W/out") $(cat "$W/home/kempt.log")"
+[ "$(git -C "$repo" rev-parse --abbrev-ref '@{u}')" = origin/main ] && [ "$(git -C "$repo" remote get-url origin)" = "$W/starter.git" ] &&
+  ok "after init the checkout's upstream is origin/main again, for the line's kempt update" || fail "upstream: $(git -C "$repo" config --list | grep branch)"
+
+# With a time: the newest commit on main no later than it. The fake
+# starter's c1, c2 and c3 are dated a day apart at noon.
+dated() {
+  branch
+  rm -rf "$W/starter.git" "$W/seed"
+  git init -q --bare -b main "$W/starter.git"
+  git init -q -b main "$W/seed"
+  for n in 1 2 3; do
+    echo "$n" >"$W/seed/kempt.toml"
+    g -C "$W/seed" add -A
+    GIT_COMMITTER_DATE="2026-12-1${n}T12:00:00Z" GIT_AUTHOR_DATE="2026-12-1${n}T12:00:00Z" g -C "$W/seed" commit -q -m "c$n"
+  done
+  g -C "$W/seed" push -q "$W/starter.git" main
+  rm -rf "$W/home/.config/kempt/repo" "$W/home/.local/share/kempt" "$W/home/kempt.log"
+  installer_kempt
+}
+dated
+WALK_STARTER="$W/starter.git" run follow_starter 'Sat, 12 Dec 2026 11:59:00 GMT' &&
+  [ "$(cat "$W/home/kempt.log")" = "applied 1" ] &&
+  grep -q '^==> ok follow_starter: kempt follows the starter as it stood at Sat, 12 Dec 2026 11:59:00 GMT, ' "$W/out" &&
+  ok "with a time, kempt init applies the newest commit on main no later than it" || fail "before: $(cat "$W/out") $(cat "$W/home/kempt.log" 2>/dev/null)"
+dated
+WALK_STARTER="$W/starter.git" run follow_starter day &&
+  [ "$(cat "$W/home/kempt.log")" = "applied 2" ] &&
+  grep -q '^==> ok follow_starter: kempt follows the starter as it stood at 2026-12-13 00:00 +0000, ' "$W/out" &&
+  ok "with day, the newest commit before the day kempt version names" || fail "day: $(cat "$W/out") $(cat "$W/home/kempt.log" 2>/dev/null)"
+
 echo "check_own_setup"
 # Their repo's checkout (the fixture), their two links into it, their own
 # line, and kempt's state with the starter as the layer subaud.
@@ -423,11 +510,12 @@ api() {
   mkdir -p "$FAKE" "$W/home/.config/subaud"
   printf 'sbt_TEST\n' >"$W/home/.config/subaud/token"
   tool curl '
-out=""; cfg=""; data=""; url=""
+out=""; cfg=""; data=""; url=""; hdr=""
 case "$*" in *sbt_TEST*) echo "token on the command line" >&2; exit 99;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
+    -D) hdr="$2"; shift ;;
     -K) cfg="$2"; shift ;;
     -w|-H) shift ;;
     --data-binary) data="${2#@}"; shift ;;
@@ -446,6 +534,11 @@ case "$url" in
   */links)
     p="$(sed -n "s/.*\"path\":\"\([^\"]*\)\".*/\1/p" "$data")"
     printf "{\"url\":\"https://fake.invalid/dl/%s?Signature=x\"}" "$p" >"$out"; printf 200 ;;
+  https://fake.invalid/dl/*.receipt\?*)
+    t="${url#https://fake.invalid/dl/}"; t="${t%%/*}"
+    [ -f "$FAKE/receipt-$t" ] || exit 22
+    { printf "HTTP/2 200\r\n"; [ ! -f "$FAKE/modified-$t" ] || printf "last-modified: %s\r\n" "$(cat "$FAKE/modified-$t")"; printf "\r\n"; } >"$hdr"
+    echo "$url" >>"$FAKE/receipts" ;;
   https://fake.invalid/dl/*/latest*)
     t="${url#https://fake.invalid/dl/}"; cat "$FAKE/latest-${t%%/*}" ;;
   *) exit 22 ;;
@@ -576,6 +669,26 @@ printf 'alpha\t1.1.0\t1.1.0\nbeta\t2.0.0\t2.0.0\n' >"$W/ev/previous.tsv"
 WALK_CORE="alpha beta" run record_latest &&
   [ "$(cat "$W/ev/previous.tsv")" = "$(printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0')" ] &&
   ok "record_latest puts each tool's latest, read now, in previous.tsv" || fail "record: $(cat "$W/out"; cat "$W/ev/previous.tsv")"
+
+echo "release_published and starter_when"
+api
+echo '{}' >"$FAKE/receipt-kempt"
+echo 'Sat, 12 Dec 2026 18:01:02 GMT' >"$FAKE/modified-kempt"
+printf 'set -eu\n. "%s"\nstarter_when "$1"\nprintf "when=%%s\\n" "$when"\n' "$LIB" >"$W/when.sh"
+when_run() { env -u XDG_CONFIG_HOME HOME="$W/home" WALK_EVIDENCE="$W/ev" WALK_PLATFORM=linux_amd64 PATH="$W/home/.local/bin:$PATH" sh "$W/when.sh" "$1" >"$W/out" 2>&1; }
+when_run 0.134.0 &&
+  grep -qx 'https://fake.invalid/dl/kempt/0.134.0/kempt_linux_amd64.tar.gz.receipt?Signature=x' "$FAKE/receipts" &&
+  grep -qF "kempt 0.134.0 was published at Sat, 12 Dec 2026 18:01:02 GMT (its receipt's Last-Modified)" "$W/out" &&
+  grep -qx 'when=Sat, 12 Dec 2026 18:01:02 GMT' "$W/out" &&
+  ok "the starter's time is kempt's release's receipt's Last-Modified, fetched through a signed link" || fail "published: $(cat "$W/out")"
+rm "$FAKE/modified-kempt"
+when_run 0.134.0 && grep -qx 'when=day' "$W/out" && grep -qF "receipt has no Last-Modified" "$W/out" &&
+  ok "a receipt with no Last-Modified falls back to the day, saying so" || fail "no header: $(cat "$W/out")"
+rm "$FAKE/receipt-kempt"
+when_run 0.134.0
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED install_previous: kempt 0.134.0's publish time: could not fetch kempt/0.134.0/kempt_linux_amd64.tar.gz.receipt" "$W/out" &&
+  ok "a receipt that can't be fetched fails install_previous" || fail "no receipt (rc=$rc): $(cat "$W/out")"
 
 echo "put_build"
 # A fake pull request build: tarballs as go-release packages them, each
@@ -712,6 +825,89 @@ put after-line &&
   ok "a launchd service running a replaced tool is restarted with the build" || fail "launchd (rc=$?): $(cat "$W/out")"
 kill "$(cat "$W/alpha.pid")" 2>/dev/null
 
+echo "put_build: the page server"
+# Real binaries, so the page's process runs a file whose inode put_build can
+# check. The page server's entry is serve.json with its pid. The release's
+# server: the sleeper, its entry written for it. The build's binary prints its
+# version; serve writes its entry and stays; serve --stop logs, then stops
+# the entry's process and removes the entry, unless the build is made with
+# STOPS=0 (a stop that doesn't stop it).
+printf '%s\n' '#include <stdio.h>' '#include <stdlib.h>' '#include <string.h>' '#include <signal.h>' '#include <unistd.h>' \
+  'int main(int c, char **v) {' \
+  '  char e[4096], l[4096]; snprintf(e, sizeof e, "%s/.local/state/alpha/live/serve.json", getenv("HOME"));' \
+  '  snprintf(l, sizeof l, "%s/serve.log", getenv("HOME"));' \
+  '  if (c > 1 && !strcmp(v[1], "version")) { puts("alpha 1.2.0 (abc1234, 2026-12-11)"); return 0; }' \
+  '  if (c > 2 && !strcmp(v[2], "--stop")) { FILE *f = fopen(l, "a"); fputs("serve --stop\n", f); fclose(f);' \
+  '    if (!STOPS) return 1; int p = 0; f = fopen(e, "r"); if (f) { fscanf(f, "{\"pid\": %d", &p); fclose(f); }' \
+  '    if (p) kill(p, SIGTERM); unlink(e); return 0; }' \
+  '  if (c > 1 && !strcmp(v[1], "serve")) { FILE *f = fopen(e, "w"); fprintf(f, "{\"pid\": %d}\n", getpid()); fclose(f); sleep(60); }' \
+  '  return 0; }' >"$W/cc/server.c"
+# served_build [stops]: the build's tarball holds the real server binary.
+served_build() {
+  build
+  cc -DSTOPS="${1:-1}" -o "$W/pack/alpha" "$W/cc/server.c" && tar -C "$W/pack" -czf "$W/build/alpha_$PLAT.tar.gz" alpha && rm "$W/pack/alpha"
+  mkdir -p "$W/home/.local/state/alpha/live"
+}
+# release_serving [binary]: the release's page server, from ~/.local/bin/alpha
+# or binary, its entry naming it.
+release_serving() {
+  bin="${1:-$W/home/.local/bin/alpha}"
+  cp "$W/cc/sleeper" "$bin"
+  "$bin" 60 &
+  echo $! >"$W/alpha.pid"
+  printf '{"pid": %s}\n' "$(cat "$W/alpha.pid")" >"$W/home/.local/state/alpha/live/serve.json"
+  sleep 0.5
+}
+stop_servers() {
+  kill "$(cat "$W/alpha.pid")" "$(sed -n 's/.*"pid": \([0-9]*\).*/\1/p' "$W/home/.local/state/alpha/live/serve.json" 2>/dev/null)" 2>/dev/null
+  true
+}
+plist_for_alpha() {
+  mkdir -p "$W/home/Library/LaunchAgents"
+  printf '<string>exec "$HOME/.local/bin/alpha" serve --foreground</string>\n' >"$W/home/Library/LaunchAgents/tools.alpha.serve.plist"
+}
+
+served_build
+release_serving
+plist_for_alpha
+# kickstart -k: the service's process (the release's server) stops, and
+# launchd starts the binary now in place, which serves the page.
+tool launchctl 'echo "$*" >>"$HOME/launchctl.log"; kill "$(cat "'"$W"'/alpha.pid")"; "$HOME/.local/bin/alpha" serve >/dev/null 2>&1 </dev/null &'
+put after-line
+rc=$?
+spid="$(sed -n 's/.*"pid": \([0-9]*\).*/\1/p' "$W/home/.local/state/alpha/live/serve.json")"
+[ "$rc" = 0 ] && grep -qF "restarted the service that runs the page server, so the build serves it: launchd's tools.alpha.serve" "$W/out" &&
+  grep -qF 'the page server of alpha runs the build' "$W/out" &&
+  [ ! -e "$W/home/serve.log" ] && [ "$(grep -c kickstart "$W/home/launchctl.log")" = 1 ] &&
+  [ -n "$spid" ] && [ "$spid" != "$(cat "$W/alpha.pid")" ] && kill -0 "$spid" &&
+  ok "a page server a launchd service runs is restarted by the service, with no serve --stop, and its process runs the build" ||
+  fail "service page (rc=$rc): $(cat "$W/out"; cat "$W/home/serve.log" 2>/dev/null)"
+stop_servers
+
+served_build
+release_serving
+put after-line
+rc=$?
+[ "$rc" = 0 ] && grep -qx 'serve --stop' "$W/home/serve.log" &&
+  grep -qF 'stopped the page server the line started for alpha, so the build serves it' "$W/out" &&
+  ! kill -0 "$(cat "$W/alpha.pid")" 2>/dev/null && [ ! -e "$W/home/.local/state/alpha/live/serve.json" ] &&
+  ok "a page server no service runs is stopped with serve --stop" || fail "plain page (rc=$rc): $(cat "$W/out")"
+stop_servers
+
+# The release's server outside ~/.local/bin (so nothing else names it), a
+# service whose restart leaves it, and a serve --stop that doesn't stop it.
+served_build 0
+mkdir -p "$W/rel"
+release_serving "$W/rel/alpha"
+plist_for_alpha
+tool launchctl 'echo "$*" >>"$HOME/launchctl.log"'
+WALK_SERVE_WAIT=2 put after-line
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED put_build: alpha's page server doesn't run the build at $W/home/.local/bin/alpha after 2s: pid $(cat "$W/alpha.pid") runs " "$W/out" &&
+  grep -qF "rel/alpha" "$W/out" &&
+  ok "a page server still on the release fails the step, naming the tool and the binary it runs" || fail "release page (rc=$rc): $(cat "$W/out")"
+stop_servers
+
 # The person's session: a fake cast (the build's) that lists the session and
 # logs cast new and cast window; tmux logs kill-server; claude is on PATH.
 build
@@ -734,10 +930,11 @@ put after-line &&
 
 echo "kempt_watch: which kempt the line's kempt commands ran"
 # A real binary for kempt's build (a fake script runs as sh, not as kempt):
-# version prints its line; anything else takes a second.
+# version prints its line (after a second with SLOW set, so the watcher sees
+# it); anything else takes a second.
 if command -v cc >/dev/null 2>&1; then
   mkdir -p "$W/cc"
-  printf '#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 1 && !strcmp(v[1], "version")) { puts(LINE); return 0; } sleep(1); return 0; }\n' >"$W/cc/k.c"
+  printf '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 1 && !strcmp(v[1], "version")) { if (getenv("SLOW")) sleep(1); puts(LINE); return 0; } sleep(1); return 0; }\n' >"$W/cc/k.c"
   cc -DLINE='"kempt 0.128.0 (abc1234, 2026-12-11)"' -o "$W/cc/kempt" "$W/cc/k.c"
   cc -DLINE='"kempt 0.128.0 (fed9876, 2026-12-10)"' -o "$W/cc/kempt-release" "$W/cc/k.c"
   kbuild() {
@@ -776,6 +973,23 @@ if command -v cc >/dev/null 2>&1; then
   [ "$rc" = 1 ] && grep -qF "==> FAILED put_build: the line ran kempt's release, not its build, for: $W/home/.local/bin/kempt apply -yes" "$W/out" &&
     grep -qF "$(printf 'kempt\tline-ran\t%s/home/.local/bin/kempt init -yes\tbuild' "$W")" "$W/ev/build.tsv" &&
     ok "a kempt command the line ran after kempt's release was put back fails the step, naming it" || fail "release ran (rc=$rc): $(cat "$W/out")"
+
+  # A probe (kempt version, as a session's status call runs it) started after
+  # the line's apply put the release back runs the release: recorded, not
+  # judged.
+  kbuild
+  printf '%s\n' '"$HOME/.local/bin/kempt" init -yes' \
+    'cp "'"$W"'/cc/kempt-release" "$HOME/.local/bin/kempt.new" && mv -f "$HOME/.local/bin/kempt.new" "$HOME/.local/bin/kempt"' \
+    'SLOW=1 "$HOME/.local/bin/kempt" version' >"$W/site/line.sh"
+  WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" WALK_BUILD_COMMIT="$COMMIT" WALK_KEMPT_ASIDE="$W/aside" \
+    WALK_SETUP_URL="file://$W/site/missing.sh" WALK_SETUP_FILE="$W/site/line.sh" run run_setup_line
+  rc=$?
+  [ "$rc" = 0 ] && grep -qF "==> ok put_build: the build replaced what the line installed" "$W/out" &&
+    grep -qF "$(printf 'kempt\tprobe\t%s/home/.local/bin/kempt version\trelease' "$W")" "$W/ev/build.tsv" &&
+    grep -qF "the line ran kempt's build for: $W/home/.local/bin/kempt init -yes" "$W/out" &&
+    ! grep -qF "line-ran	$W/home/.local/bin/kempt version" "$W/ev/build.tsv" &&
+    ok "a kempt version probe running the release after the line's apply is recorded as a probe and doesn't fail the step" ||
+    fail "probe (rc=$rc): $(cat "$W/out"; cat "$W/ev/build.tsv")"
 else
   echo "  SKIP kempt_watch (no cc to build a real binary)"
 fi
