@@ -50,9 +50,11 @@ jobs:
         shell: bash
         run: |
           tag="$GITHUB_REF_NAME" tool="${GITHUB_REF_NAME%%/v*}" version="${GITHUB_REF_NAME#*/v}"
+          [[ $tool =~ ^[a-z][a-z0-9-]*$ && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::not a <tool>/vX.Y.Z tag: $tag"; exit 1; }
           prerelease=false; [[ $version == *-* ]] && prerelease=true
           printf 'tag=%s\ntool=%s\nversion=%s\nprerelease=%s\n' "$tag" "$tool" "$version" "$prerelease" >> "$GITHUB_OUTPUT"
-      - run: bash release/build-bundle.sh "${{ steps.rel.outputs.tool }}" build/bundle.tar.gz
+      - env: { TOOL: "${{ steps.rel.outputs.tool }}" }
+        run: bash release/build-bundle.sh "$TOOL" build/bundle.tar.gz
       - uses: subaud-tools/tools-actions/setup-release@v0.25.0
         with:
           bundle: build/bundle.tar.gz
