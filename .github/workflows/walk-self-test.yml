@@ -7,14 +7,16 @@ name: Walk self-test
 # wsl-stand-in on ubuntu-container.
 # And with-a-build: new-to-kempt on macos and ubuntu with a pull request's
 # build put in place (walk.yml's build input) of kempt (before the line and
-# after it) and muster (after it). The core tools' repos are private, so this
+# after it), muster and cast (after it; cast's opens the person's session
+# again). The core tools' repos are private, so this
 # public repo can't build them from source: the build job stands in for a
-# pull request's build by repacking kempt's and muster's latest releases with
+# pull request's build by repacking kempt's, muster's and cast's latest releases with
 # their commit stamp changed to this pull request's, and the darwin binaries
 # signed ad hoc, as go build signs a local build.
 # (workflow_dispatch can't run a workflow that exists only on a branch.)
-# A pull request from a fork gets no SUBAUD_TOKEN, so its walk stops at
-# prepare_token.
+# A pull request from a fork gets no SUBAUD_TOKEN, so walk.yml skips its
+# steps. Dependabot's pull requests have their own SUBAUD_TOKEN (a Dependabot
+# secret) and walk as any other.
 
 on:
   pull_request:
@@ -32,10 +34,6 @@ concurrency:
 
 jobs:
   new-to-kempt:
-    # Dependabot's pull requests get no Actions secrets, so without
-    # SUBAUD_TOKEN its bumps of walk.yml's actions would go red at
-    # prepare_token every time; the walk proves nothing there.
-    if: ${{ github.actor != 'dependabot[bot]' }}
     uses: ./.github/workflows/walk.yml
     with:
       person: new-to-kempt
@@ -44,7 +42,6 @@ jobs:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
 
   already-on-kempt:
-    if: ${{ github.actor != 'dependabot[bot]' }}
     uses: ./.github/workflows/walk.yml
     with:
       person: already-on-kempt
@@ -53,7 +50,6 @@ jobs:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
 
   own-setup:
-    if: ${{ github.actor != 'dependabot[bot]' }}
     uses: ./.github/workflows/walk.yml
     with:
       person: own-setup
@@ -62,7 +58,6 @@ jobs:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
 
   updating:
-    if: ${{ github.actor != 'dependabot[bot]' }}
     uses: ./.github/workflows/walk.yml
     with:
       person: updating
@@ -71,7 +66,6 @@ jobs:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
 
   wsl-stand-in:
-    if: ${{ github.actor != 'dependabot[bot]' }}
     uses: ./.github/workflows/walk.yml
     with:
       person: wsl-stand-in
@@ -81,17 +75,16 @@ jobs:
 
   build:
     name: a stand-in pull request build
-    if: ${{ github.actor != 'dependabot[bot]' }}
     # A Mac, to sign the darwin binaries ad hoc (free in this public repo).
     runs-on: macos-26
     timeout-minutes: 15
     env:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      TOOLS: "kempt muster"
+      TOOLS: "kempt muster cast"
       PLATFORMS: "darwin_arm64 linux_amd64"
       WALK_API: "https://api.subaud.tools"
     steps:
-      - name: Repack kempt's and muster's releases as this pull request's build
+      - name: Repack kempt's, muster's and cast's releases as this pull request's build
         shell: bash
         env:
           SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
@@ -102,9 +95,12 @@ jobs:
           mkdir -p "$d/out"
           # The token stays in a curl config, never on a command line.
           (umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$SUBAUD_TOKEN" > "$d/auth")
+          # link <tool> <path>: a signed link, asked for the tool's product
+          # (cast is tackle's).
           link() {
+            case "$1" in cast | scratch | creel) product=tackle ;; *) product="$1" ;; esac
             curl -fsS -K "$d/auth" -H 'Content-Type: application/json' \
-              --data-binary "{\"product\":\"$1\",\"path\":\"$2\"}" "$WALK_API/links" | jq -r .url
+              --data-binary "{\"product\":\"$product\",\"path\":\"$2\"}" "$WALK_API/links" | jq -r .url
           }
           for t in $TOOLS; do
             v="$(curl -fsSL "$(link "$t" "$t/latest")" | tr -d ' \t\r\n')"
@@ -146,11 +142,11 @@ jobs:
 
   with-a-build:
     needs: build
-    if: ${{ github.actor != 'dependabot[bot]' }}
     uses: ./.github/workflows/walk.yml
     with:
       person: new-to-kempt
       systems: '["macos","ubuntu"]'
       build: walk-self-test-build
+      tools: kempt muster cast
     secrets:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}

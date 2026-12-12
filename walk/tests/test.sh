@@ -361,6 +361,19 @@ rc=$?
 [ "$rc" = 1 ] && grep -qF "==> FAILED follow_starter_ref: kempt follows $W/own, not the starter" "$W/out" &&
   ok "a kempt following their own repo can't follow the starter's branch, and says so" || fail "own base (rc=$rc): $(cat "$W/out")"
 
+branch
+rm -rf "$W/home/.config/kempt/repo" "$W/home/.local/share/kempt"
+tool curl 'echo "fetched $*" >>"$HOME/curl.log"; exit 22'
+tool kempt '[ "$1" = init ] || exit 0
+echo "init by the build" >>"$HOME/kempt.log"
+git clone -q "'"$W"'/starter.git" "$HOME/.config/kempt/repo"
+mkdir -p "$HOME/.local/share/kempt"
+printf "{\"repo_dir\":\"%s\",\"repo_url\":\"%s\"}\n" "$HOME/.config/kempt/repo" "$5" >"$HOME/.local/share/kempt/state.json"'
+WALK_STARTER_REF=feat run follow_starter_ref &&
+  grep -qx 'init by the build' "$W/home/kempt.log" && [ ! -e "$W/home/curl.log" ] &&
+  [ "$(git -C "$W/home/.config/kempt/repo" rev-parse HEAD)" = "$(git -C "$W/starter.git" rev-parse feat)" ] &&
+  ok "with kempt's build in place, kempt's first init with the starter is the build's, not the installer's" || fail "ref with build: $(cat "$W/out")"
+
 echo "check_own_setup"
 # Their repo's checkout (the fixture), their two links into it, their own
 # line, and kempt's state with the starter as the layer subaud.
@@ -567,39 +580,49 @@ WALK_CORE="alpha beta" run record_latest &&
 echo "put_build"
 # A fake pull request build: tarballs as go-release packages them, each
 # holding a fake binary at its top that prints its version line, and whose
-# serve --stop removes its page server's entry.
+# serve --stop removes its page server's entry. The build's commit is
+# abc1234…, the releases' fed9876; the fake access service lists 1.2.0 and
+# 0.128.0 as releases.
 PLAT=linux_amd64
-# tarball <tool> <platform> <version line>
+COMMIT=abc1234def5678abc1234def5678abc1234def56
+# tarball <tool> <platform> <version line> [script body]
 tarball() {
   mkdir -p "$W/build" "$W/pack"
-  printf '#!/bin/sh\ncase "$1" in version) echo "%s";; serve) echo "$*" >>"$HOME/serve.log"; rm -f "$HOME/.local/state/%s/live/serve.json";; esac\n' "$3" "$1" >"$W/pack/$1"
+  printf '#!/bin/sh\ncase "$1" in version) echo "%s";; serve) echo "$*" >>"$HOME/serve.log"; rm -f "$HOME/.local/state/%s/live/serve.json";; esac\n%s\n' "$3" "$1" "${4:-}" >"$W/pack/$1"
   chmod 755 "$W/pack/$1"
   tar -C "$W/pack" -czf "$W/build/$1_$2.tar.gz" "$1"
   rm -f "$W/pack/$1"
 }
 build() {
   fresh
+  api
+  release alpha 1.2.0 1.1.0 1.2.0
+  release kempt 0.128.0 0.127.0 0.128.0
+  release cast 1.0.0 1.0.0
   rm -rf "$W/build"
   for p in linux_amd64 darwin_arm64; do
-    tarball alpha "$p" "alpha 1.2.0 (pr0001, 2026-12-11)"
-    tarball kempt "$p" "kempt 0.128.0 (pr0001, 2026-12-11)"
+    tarball alpha "$p" "alpha 1.2.0 (abc1234, 2026-12-11)"
+    tarball kempt "$p" "kempt 0.128.0 (abc1234, 2026-12-11)"
   done
-  tool alpha 'echo "alpha 1.2.0 (rel0001, 2026-12-10)"'
+  tool alpha 'echo "alpha 1.2.0 (fed9876, 2026-12-10)"'
+  # Never the machine's own cast or tmux: no session to open again.
+  tool cast 'echo "{\"sessions\":[]}"'
+  tool tmux 'exit 0'
 }
-# put <when>: put_build for this fake machine.
-put() { WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" run put_build "$1"; }
+# put <when>: put_build for this fake machine, built from COMMIT.
+put() { WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" WALK_BUILD_COMMIT="$COMMIT" run put_build "$1"; }
 
 build
 put after-line &&
-  grep -qF '==> ok put_build: the build replaced what the line installed: alpha: alpha 1.2.0 (rel0001, 2026-12-10) -> alpha 1.2.0 (pr0001, 2026-12-11); kempt: none -> kempt 0.128.0 (pr0001, 2026-12-11)' "$W/out" &&
-  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (pr0001, 2026-12-11)" ] &&
-  grep -qF "$(printf 'alpha\tafter-line\talpha 1.2.0 (rel0001, 2026-12-10)\talpha 1.2.0 (pr0001, 2026-12-11)')" "$W/ev/build.tsv" &&
+  grep -qF '==> ok put_build: the build replaced what the line installed: alpha: alpha 1.2.0 (fed9876, 2026-12-10) -> alpha 1.2.0 (abc1234, 2026-12-11); kempt: none -> kempt 0.128.0 (abc1234, 2026-12-11)' "$W/out" &&
+  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (abc1234, 2026-12-11)" ] &&
+  grep -qF "$(printf 'alpha\tafter-line\talpha 1.2.0 (fed9876, 2026-12-10)\talpha 1.2.0 (abc1234, 2026-12-11)')" "$W/ev/build.tsv" &&
   ok "after the line every tool's binary is put in place, its versions before and after in one line and build.tsv" || fail "after-line: $(cat "$W/out")"
 
 build
 put before-line &&
-  grep -q "^==> ok put_build: kempt's build is in place before the line, which runs it: kempt: none -> kempt 0.128.0 (pr0001" "$W/out" &&
-  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (rel0001, 2026-12-10)" ] &&
+  grep -q "^==> ok put_build: kempt's build is in place before the line: kempt: none -> kempt 0.128.0 (abc1234" "$W/out" &&
+  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (fed9876, 2026-12-10)" ] &&
   ok "before the line only kempt's build is put in place" || fail "before-line: $(cat "$W/out")"
 
 build
@@ -607,8 +630,14 @@ rm "$W/build/alpha_linux_amd64.tar.gz"
 put after-line
 rc=$?
 [ "$rc" = 1 ] && grep -qF '==> FAILED put_build: the build has no tarball for this machine (linux_amd64) of: alpha_linux_amd64.tar.gz' "$W/out" &&
-  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (rel0001, 2026-12-10)" ] &&
+  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (fed9876, 2026-12-10)" ] &&
   ok "a tool with no tarball for this machine fails naming it, replacing nothing" || fail "missing (rc=$rc): $(cat "$W/out")"
+
+build
+WALK_BUILD_TOOLS="alpha gamma kempt" put after-line
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED put_build: the build has no tarball for this machine (linux_amd64) of: gamma_linux_amd64.tar.gz' "$W/out" &&
+  ok "a tool the caller names with no tarball at all fails naming it" || fail "named missing (rc=$rc): $(cat "$W/out")"
 
 build
 printf 'x\n' >"$W/pack/other"
@@ -617,6 +646,19 @@ put after-line
 rc=$?
 [ "$rc" = 1 ] && grep -qF '==> FAILED put_build: alpha_linux_amd64.tar.gz holds no alpha binary at its top' "$W/out" &&
   ok "a tarball without its tool's binary fails naming it" || fail "no binary (rc=$rc): $(cat "$W/out")"
+
+build
+WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" WALK_BUILD_COMMIT=0123456789abcdef run put_build after-line
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED put_build: alpha's build reports \"alpha 1.2.0 (abc1234, 2026-12-11)\", which doesn't carry the pull request's commit 0123456789ab" "$W/out" &&
+  ok "a build whose version doesn't carry the caller's commit fails naming the tool" || fail "commit (rc=$rc): $(cat "$W/out")"
+
+build
+tarball alpha "$PLAT" "alpha 1.3.0 (abc1234, 2026-12-11)"
+put after-line
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED put_build: alpha's build reports \"alpha 1.3.0 (abc1234, 2026-12-11)\", and 1.3.0 isn't a release of alpha (latest listed: 1.2.0): stamp the build with the latest release's version and your head commit" "$W/out" &&
+  ok "a build stamped with a version that isn't a release fails, saying how to stamp it" || fail "unreleased (rc=$rc): $(cat "$W/out")"
 
 build
 mkdir -p "$W/home/.local/state/alpha/live"
@@ -631,30 +673,110 @@ if [ "$(uname -s)" = Darwin ]; then
   (cd "$W/pack" && tar -xzf "$W/build/alpha_$PLAT.tar.gz" && xattr -w com.apple.quarantine "0081;00000000;Safari;" alpha &&
     tar -czf "$W/build/alpha_$PLAT.tar.gz" alpha && rm alpha)
   put after-line &&
-    grep -qF 'alpha: alpha 1.2.0 (rel0001, 2026-12-10) -> alpha 1.2.0 (pr0001, 2026-12-11) (its quarantine mark cleared' "$W/out" &&
+    grep -qF 'alpha: alpha 1.2.0 (fed9876, 2026-12-10) -> alpha 1.2.0 (abc1234, 2026-12-11) (its quarantine mark cleared' "$W/out" &&
     ! xattr -p com.apple.quarantine "$W/home/.local/bin/alpha" >/dev/null 2>&1 &&
     ok "a quarantined binary has its mark cleared, as a local build has none" || fail "quarantine: $(cat "$W/out")"
 else
   echo "  SKIP the quarantine mark (macOS only)"
 fi
 
-echo "run_setup_line with a build and a setup file"
-# The fake line shows which kempt runs it and where kempt's installer would
-# install, then puts kempt's release in place, as kempt init's apply does.
+echo "put_build: what the line left running"
+# A process of the release the line left running: sleep, through a link
+# named for the tool in the person's ~/.local/bin, started before put_build.
+release_proc() {
+  ln -sf "$(command -v sleep)" "$W/home/.local/bin/alpha"
+  "$W/home/.local/bin/alpha" 60 &
+  echo $! >"$W/alpha.pid"
+  sleep 0.5
+}
 build
-printf '%s\n' 'echo "the line runs: $("$HOME/.local/bin/kempt" version)"' \
-  'echo "kempt installer into: ${KEMPT_INSTALL_DIR:-default}"' \
-  'printf "#!/bin/sh\necho \"kempt 0.128.0 (rel0001, 2026-12-10)\"\n" >"$HOME/.local/bin/kempt"' >"$W/site/line.sh"
-WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" WALK_KEMPT_ASIDE="$W/aside" WALK_SETUP_URL="file://$W/site/missing.sh" \
-  WALK_SETUP_FILE="$W/site/line.sh" run run_setup_line &&
-  grep -qF 'the line runs: kempt 0.128.0 (pr0001, 2026-12-11)' "$W/out" &&
-  grep -qF "kempt installer into: $W/aside" "$W/out" &&
-  grep -qF "$(printf 'kempt\tafter-line\tkempt 0.128.0 (rel0001, 2026-12-10)\tkempt 0.128.0 (pr0001, 2026-12-11)')" "$W/ev/build.tsv" &&
-  [ "$("$W/home/.local/bin/kempt" version)" = "kempt 0.128.0 (pr0001, 2026-12-11)" ] &&
-  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (pr0001, 2026-12-11)" ] &&
-  ok "kempt's build runs the line, its installer aside, and after it every tool's build, kempt's again, is put in place" ||
-  fail "kempt first: $(cat "$W/out"; cat "$W/ev/build.tsv")"
+release_proc
+put after-line
+rc=$?
+kill "$(cat "$W/alpha.pid")" 2>/dev/null
+[ "$rc" = 1 ] && grep -qF "==> FAILED put_build: still running the release after put_build: $(cat "$W/alpha.pid") $W/home/.local/bin/alpha 60" "$W/out" &&
+  ok "a process of the release that nothing restarts fails the step, naming it" || fail "survivor (rc=$rc): $(cat "$W/out")"
 
+build
+release_proc
+mkdir -p "$W/home/Library/LaunchAgents"
+printf '<string>exec "$HOME/.local/bin/alpha" serve</string>\n' >"$W/home/Library/LaunchAgents/tools.alpha.serve.plist"
+tool launchctl 'echo "$*" >>"$HOME/launchctl.log"; kill "$(cat "'"$W"'/alpha.pid")"'
+put after-line &&
+  grep -qF "restarted with the build: launchd's tools.alpha.serve" "$W/out" &&
+  grep -q "^kickstart -k gui/[0-9]*/tools.alpha.serve$" "$W/home/launchctl.log" &&
+  ok "a launchd service running a replaced tool is restarted with the build" || fail "launchd (rc=$?): $(cat "$W/out")"
+kill "$(cat "$W/alpha.pid")" 2>/dev/null
+
+# The person's session: a fake cast (the build's) that lists the session and
+# logs cast new and cast window; tmux logs kill-server; claude is on PATH.
+build
+for p in linux_amd64 darwin_arm64; do
+  tarball cast "$p" "cast 1.0.0 (abc1234, 2026-12-11)" '
+case "$1" in
+  list) echo "{\"sessions\":[{\"name\":\"subaud-start/start\",\"socket\":\"cast-subaud-start\"}]}" ;;
+  new) shift; echo "new $*" >>"$HOME/cast.log"; echo "{\"socket\":\"/tmp/s\",\"pane\":\"%1\"}" ;;
+  window) shift; echo "window $*" >>"$HOME/cast.log" ;;
+esac'
+done
+tool tmux 'echo "$*" >>"$HOME/tmux.log"'
+tool claude 'exit 0'
+put after-line &&
+  grep -qx 'new subaud-start/start --agent claude --no-sidebar --json --command '"$W"'/home/.local/bin/claude Get me started with subaud.' "$W/home/cast.log" &&
+  grep -qx 'window --socket /tmp/s --pane %1' "$W/home/cast.log" &&
+  grep -qx -- '-L cast-subaud-start kill-server' "$W/home/tmux.log" &&
+  grep -qF 'restarted with the build: the session subaud-start/start (cast new, as setup.sh opens it)' "$W/out" &&
+  ok "cast's build opens the person's session again, as setup.sh opens it" || fail "session (rc=$?): $(cat "$W/out"; cat "$W/home/cast.log")"
+
+echo "kempt_watch: which kempt the line's kempt commands ran"
+# A real binary for kempt's build (a fake script runs as sh, not as kempt):
+# version prints its line; anything else takes a second.
+if command -v cc >/dev/null 2>&1; then
+  mkdir -p "$W/cc"
+  printf '#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 1 && !strcmp(v[1], "version")) { puts(LINE); return 0; } sleep(1); return 0; }\n' >"$W/cc/k.c"
+  cc -DLINE='"kempt 0.128.0 (abc1234, 2026-12-11)"' -o "$W/cc/kempt" "$W/cc/k.c"
+  cc -DLINE='"kempt 0.128.0 (fed9876, 2026-12-10)"' -o "$W/cc/kempt-release" "$W/cc/k.c"
+  kbuild() {
+    build
+    for p in linux_amd64 darwin_arm64; do
+      cp "$W/cc/kempt" "$W/pack/kempt"
+      tar -C "$W/pack" -czf "$W/build/kempt_$p.tar.gz" kempt
+      rm -f "$W/pack/kempt"
+    done
+  }
+  # The fake line runs kempt init with the kempt it finds, shows where kempt's
+  # installer would install, then puts kempt's release in place as kempt
+  # init's apply does; with release_first, before running kempt.
+  kbuild
+  printf '%s\n' 'echo "kempt installer into: ${KEMPT_INSTALL_DIR:-default}"' \
+    '"$HOME/.local/bin/kempt" init -yes' \
+    'cp "'"$W"'/cc/kempt-release" "$HOME/.local/bin/kempt.new" && mv -f "$HOME/.local/bin/kempt.new" "$HOME/.local/bin/kempt"' >"$W/site/line.sh"
+  WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" WALK_BUILD_COMMIT="$COMMIT" WALK_KEMPT_ASIDE="$W/aside" \
+    WALK_SETUP_URL="file://$W/site/missing.sh" WALK_SETUP_FILE="$W/site/line.sh" run run_setup_line &&
+    grep -qF "kempt installer into: $W/aside" "$W/out" &&
+    grep -qF "$(printf 'kempt\tline-ran\t%s/home/.local/bin/kempt init -yes\tbuild' "$W")" "$W/ev/build.tsv" &&
+    grep -qF "$(printf 'kempt\tafter-line\tkempt 0.128.0 (fed9876, 2026-12-10)\tkempt 0.128.0 (abc1234, 2026-12-11)')" "$W/ev/build.tsv" &&
+    grep -qF "the line ran kempt's build for: $W/home/.local/bin/kempt init -yes" "$W/out" &&
+    [ "$("$W/home/.local/bin/kempt" version)" = "kempt 0.128.0 (abc1234, 2026-12-11)" ] &&
+    [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (abc1234, 2026-12-11)" ] &&
+    ok "kempt's build runs the line's kempt command, seen by the inode it runs; after it every tool's build goes in, kempt's again" ||
+    fail "kempt first: $(cat "$W/out"; cat "$W/ev/build.tsv")"
+
+  kbuild
+  printf '%s\n' '"$HOME/.local/bin/kempt" init -yes' \
+    'cp "'"$W"'/cc/kempt-release" "$HOME/.local/bin/kempt.new" && mv -f "$HOME/.local/bin/kempt.new" "$HOME/.local/bin/kempt"' \
+    '"$HOME/.local/bin/kempt" apply -yes' >"$W/site/line.sh"
+  WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" WALK_BUILD_COMMIT="$COMMIT" WALK_KEMPT_ASIDE="$W/aside" \
+    WALK_SETUP_URL="file://$W/site/missing.sh" WALK_SETUP_FILE="$W/site/line.sh" run run_setup_line
+  rc=$?
+  [ "$rc" = 1 ] && grep -qF "==> FAILED put_build: the line ran kempt's release, not its build, for: $W/home/.local/bin/kempt apply -yes" "$W/out" &&
+    grep -qF "$(printf 'kempt\tline-ran\t%s/home/.local/bin/kempt init -yes\tbuild' "$W")" "$W/ev/build.tsv" &&
+    ok "a kempt command the line ran after kempt's release was put back fails the step, naming it" || fail "release ran (rc=$rc): $(cat "$W/out")"
+else
+  echo "  SKIP kempt_watch (no cc to build a real binary)"
+fi
+
+echo "run_setup_line with a setup file"
 fresh
 printf 'echo "ran the pull request.s own setup"\n' >"$W/site/own-line.sh"
 WALK_SETUP_URL="file://$W/site/missing.sh" WALK_SETUP_FILE="$W/site/own-line.sh" run run_setup_line &&
