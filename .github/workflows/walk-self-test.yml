@@ -5,6 +5,13 @@ name: Walk self-test
 # new-to-kempt, already-on-kempt, own-setup and updating on macos and ubuntu
 # (updating from each core tool's release before latest), and
 # wsl-stand-in on ubuntu-container.
+# And with-a-build: new-to-kempt on macos and ubuntu with a pull request's
+# build put in place (walk.yml's build input) of kempt (before the line and
+# after it) and muster (after it). The core tools' repos are private, so this
+# public repo can't build them from source: the build job stands in for a
+# pull request's build by repacking kempt's and muster's latest releases with
+# their commit stamp changed to this pull request's, and the darwin binaries
+# signed ad hoc, as go build signs a local build.
 # (workflow_dispatch can't run a workflow that exists only on a branch.)
 # A pull request from a fork gets no SUBAUD_TOKEN, so its walk stops at
 # prepare_token.
@@ -69,5 +76,81 @@ jobs:
     with:
       person: wsl-stand-in
       systems: '["ubuntu-container"]'
+    secrets:
+      SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
+
+  build:
+    name: a stand-in pull request build
+    if: ${{ github.actor != 'dependabot[bot]' }}
+    # A Mac, to sign the darwin binaries ad hoc (free in this public repo).
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      TOOLS: "kempt muster"
+      PLATFORMS: "darwin_arm64 linux_amd64"
+      WALK_API: "https://api.subaud.tools"
+    steps:
+      - name: Repack kempt's and muster's releases as this pull request's build
+        shell: bash
+        env:
+          SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$SUBAUD_TOKEN"
+          d="$RUNNER_TEMP/build"
+          mkdir -p "$d/out"
+          # The token stays in a curl config, never on a command line.
+          (umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$SUBAUD_TOKEN" > "$d/auth")
+          link() {
+            curl -fsS -K "$d/auth" -H 'Content-Type: application/json' \
+              --data-binary "{\"product\":\"$1\",\"path\":\"$2\"}" "$WALK_API/links" | jq -r .url
+          }
+          for t in $TOOLS; do
+            v="$(curl -fsSL "$(link "$t" "$t/latest")" | tr -d ' \t\r\n')"
+            v="${v#v}"
+            for p in $PLATFORMS; do
+              a="${t}_$p.tar.gz"
+              curl -fsSL -o "$d/$a" "$(link "$t" "$t/$v/$a")"
+              curl -fsSL -o "$d/$a.sha256" "$(link "$t" "$t/$v/$a.sha256")"
+              [ "$(cut -d' ' -f1 < "$d/$a.sha256")" = "$(shasum -a 256 "$d/$a" | cut -d' ' -f1)" ] || { echo "::error::$a doesn't match its .sha256"; exit 1; }
+              mkdir -p "$d/x/$p"
+              tar -xzf "$d/$a" -C "$d/x/$p"
+            done
+            # The release's commit stamp, from its version line (run on this
+            # Mac), changed to this pull request's head commit, same length.
+            line="$("$d/x/darwin_arm64/$t" version | head -n 1)"
+            old="$(printf '%s' "$line" | sed -n 's/^[^(]*(\([0-9a-f]*\),.*/\1/p')"
+            [ -n "$old" ] || { echo "::error::no commit in $t's version line: $line"; exit 1; }
+            new="$(printf '%s' "$HEAD_SHA" | cut -c1-${#old})"
+            for p in $PLATFORMS; do
+              b="$d/x/$p/$t"
+              n="$(LC_ALL=C grep -c -a -F "$old" "$b" || true)"
+              [ "$n" -gt 0 ] || { echo "::error::$t ($p) holds no $old"; exit 1; }
+              OLD="$old" NEW="$new" perl -0777 -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "$b"
+              if [ "$p" = darwin_arm64 ]; then codesign --force --sign - "$b"; codesign -v "$b"; fi
+              tar -C "$d/x/$p" -czf "$d/out/${t}_$p.tar.gz" "$t"
+            done
+            echo "$t: release $line, build $("$d/x/darwin_arm64/$t" version | head -n 1)"
+          done
+          rm -f "$d/auth"
+          ls -l "$d/out"
+
+      - name: Upload the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: walk-self-test-build
+          path: ${{ runner.temp }}/build/out/*.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  with-a-build:
+    needs: build
+    if: ${{ github.actor != 'dependabot[bot]' }}
+    uses: ./.github/workflows/walk.yml
+    with:
+      person: new-to-kempt
+      systems: '["macos","ubuntu"]'
+      build: walk-self-test-build
     secrets:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}

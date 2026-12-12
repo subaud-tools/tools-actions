@@ -319,6 +319,48 @@ rc=$?
 [ "$rc" = 1 ] && grep -q "^==> FAILED check_followed: the starter's checkout is at .*, not origin/main's head" "$W/out" &&
   ok "a checkout behind origin/main fails" || fail "behind (rc=$rc): $(cat "$W/out")"
 
+echo "follow_starter_ref"
+# The fake starter gets a branch with one commit; main then moves on.
+branch() {
+  followed
+  git clone -q "$W/starter.git" "$W/seed2" 2>/dev/null || true
+  g -C "$W/seed2" checkout -q -b feat
+  echo feat >"$W/seed2/feat.txt"
+  g -C "$W/seed2" add -A
+  g -C "$W/seed2" commit -q -m feat
+  g -C "$W/seed2" push -q origin feat
+  g -C "$W/seed2" checkout -q main
+  echo 3 >"$W/seed2/kempt.toml"
+  g -C "$W/seed2" commit -q -am c3
+  g -C "$W/seed2" push -q origin main
+  rm -rf "$W/seed2"
+}
+branch
+WALK_STARTER_REF=feat run follow_starter_ref &&
+  [ "$(git -C "$W/home/.config/kempt/repo" rev-parse HEAD)" = "$(git -C "$W/starter.git" rev-parse feat)" ] &&
+  grep -q '^==> ok follow_starter_ref: kempt follows the starter at its branch feat' "$W/out" &&
+  ok "kempt's starter checkout is reset to the branch before the line" || fail "ref: $(cat "$W/out")"
+
+g -C "$W/home/.config/kempt/repo" pull -q --rebase --autostash
+WALK_STARTER_REF=feat run check_followed &&
+  grep -q "^==> ok check_followed: .*is origin/main with the branch feat's commits on it" "$W/out" &&
+  ok "after the line's kempt update (pull --rebase), main with the branch's commits passes" || fail "ref followed: $(cat "$W/out")"
+
+branch
+WALK_STARTER_REF=feat run follow_starter_ref
+git -C "$W/home/.config/kempt/repo" fetch -q origin
+WALK_STARTER_REF=feat run check_followed
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_followed: .*which doesn't hold origin/main's head" "$W/out" &&
+  ok "a checkout still on the branch alone, main not under it, fails" || fail "not rebased (rc=$rc): $(cat "$W/out")"
+
+branch
+kempt_state "{\"repo_dir\":\"$W/home/.config/kempt/repo\",\"repo_url\":\"$W/own\"}"
+WALK_STARTER_REF=feat run follow_starter_ref
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED follow_starter_ref: kempt follows $W/own, not the starter" "$W/out" &&
+  ok "a kempt following their own repo can't follow the starter's branch, and says so" || fail "own base (rc=$rc): $(cat "$W/out")"
+
 echo "check_own_setup"
 # Their repo's checkout (the fixture), their two links into it, their own
 # line, and kempt's state with the starter as the layer subaud.
@@ -507,6 +549,13 @@ rc=$?
 [ "$rc" = 1 ] && grep -qF '==> FAILED check_updated: beta moved from 2.0.0 to 2.2.0, not to its latest release 2.1.0' "$W/out" &&
   ok "a newer version the list doesn't show fails" || fail "unlisted (rc=$rc): $(cat "$W/out")"
 
+updated
+tool beta 'echo "beta dev"'
+printf 'beta\tafter-line\tbeta 2.1.0 (rel0001, 2026-12-10)\tbeta dev\n' >"$W/ev/build.tsv"
+WALK_CORE="alpha beta" run check_updated &&
+  grep -qF 'beta 2.0.0 -> 2.1.0' "$W/out" &&
+  ok "a tool of the build is checked at the version the line left, before put_build replaced it" || fail "build left: $(cat "$W/out")"
+
 two
 tool alpha 'echo "alpha 1.1.0"'
 tool beta 'echo "beta 2.0.0"'
@@ -514,6 +563,104 @@ printf 'alpha\t1.1.0\t1.1.0\nbeta\t2.0.0\t2.0.0\n' >"$W/ev/previous.tsv"
 WALK_CORE="alpha beta" run record_latest &&
   [ "$(cat "$W/ev/previous.tsv")" = "$(printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0')" ] &&
   ok "record_latest puts each tool's latest, read now, in previous.tsv" || fail "record: $(cat "$W/out"; cat "$W/ev/previous.tsv")"
+
+echo "put_build"
+# A fake pull request build: tarballs as go-release packages them, each
+# holding a fake binary at its top that prints its version line, and whose
+# serve --stop removes its page server's entry.
+PLAT=linux_amd64
+# tarball <tool> <platform> <version line>
+tarball() {
+  mkdir -p "$W/build" "$W/pack"
+  printf '#!/bin/sh\ncase "$1" in version) echo "%s";; serve) echo "$*" >>"$HOME/serve.log"; rm -f "$HOME/.local/state/%s/live/serve.json";; esac\n' "$3" "$1" >"$W/pack/$1"
+  chmod 755 "$W/pack/$1"
+  tar -C "$W/pack" -czf "$W/build/$1_$2.tar.gz" "$1"
+  rm -f "$W/pack/$1"
+}
+build() {
+  fresh
+  rm -rf "$W/build"
+  for p in linux_amd64 darwin_arm64; do
+    tarball alpha "$p" "alpha 1.2.0 (pr0001, 2026-12-11)"
+    tarball kempt "$p" "kempt 0.128.0 (pr0001, 2026-12-11)"
+  done
+  tool alpha 'echo "alpha 1.2.0 (rel0001, 2026-12-10)"'
+}
+# put <when>: put_build for this fake machine.
+put() { WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" run put_build "$1"; }
+
+build
+put after-line &&
+  grep -qF '==> ok put_build: the build replaced what the line installed: alpha: alpha 1.2.0 (rel0001, 2026-12-10) -> alpha 1.2.0 (pr0001, 2026-12-11); kempt: none -> kempt 0.128.0 (pr0001, 2026-12-11)' "$W/out" &&
+  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (pr0001, 2026-12-11)" ] &&
+  grep -qF "$(printf 'alpha\tafter-line\talpha 1.2.0 (rel0001, 2026-12-10)\talpha 1.2.0 (pr0001, 2026-12-11)')" "$W/ev/build.tsv" &&
+  ok "after the line every tool's binary is put in place, its versions before and after in one line and build.tsv" || fail "after-line: $(cat "$W/out")"
+
+build
+put before-line &&
+  grep -q "^==> ok put_build: kempt's build is in place before the line, which runs it: kempt: none -> kempt 0.128.0 (pr0001" "$W/out" &&
+  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (rel0001, 2026-12-10)" ] &&
+  ok "before the line only kempt's build is put in place" || fail "before-line: $(cat "$W/out")"
+
+build
+rm "$W/build/alpha_linux_amd64.tar.gz"
+put after-line
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED put_build: the build has no tarball for this machine (linux_amd64) of: alpha_linux_amd64.tar.gz' "$W/out" &&
+  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (rel0001, 2026-12-10)" ] &&
+  ok "a tool with no tarball for this machine fails naming it, replacing nothing" || fail "missing (rc=$rc): $(cat "$W/out")"
+
+build
+printf 'x\n' >"$W/pack/other"
+tar -C "$W/pack" -czf "$W/build/alpha_linux_amd64.tar.gz" other
+put after-line
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED put_build: alpha_linux_amd64.tar.gz holds no alpha binary at its top' "$W/out" &&
+  ok "a tarball without its tool's binary fails naming it" || fail "no binary (rc=$rc): $(cat "$W/out")"
+
+build
+mkdir -p "$W/home/.local/state/alpha/live"
+: >"$W/home/.local/state/alpha/live/serve.json"
+put after-line &&
+  grep -qF 'stopped the page server the line started for alpha, so the build serves it' "$W/out" &&
+  [ ! -e "$W/home/.local/state/alpha/live/serve.json" ] && grep -qx 'serve --stop' "$W/home/serve.log" &&
+  ok "a tool whose page server is running has it stopped, so its page is the build's" || fail "serve stop: $(cat "$W/out")"
+
+if [ "$(uname -s)" = Darwin ]; then
+  build
+  (cd "$W/pack" && tar -xzf "$W/build/alpha_$PLAT.tar.gz" && xattr -w com.apple.quarantine "0081;00000000;Safari;" alpha &&
+    tar -czf "$W/build/alpha_$PLAT.tar.gz" alpha && rm alpha)
+  put after-line &&
+    grep -qF 'alpha: alpha 1.2.0 (rel0001, 2026-12-10) -> alpha 1.2.0 (pr0001, 2026-12-11) (its quarantine mark cleared' "$W/out" &&
+    ! xattr -p com.apple.quarantine "$W/home/.local/bin/alpha" >/dev/null 2>&1 &&
+    ok "a quarantined binary has its mark cleared, as a local build has none" || fail "quarantine: $(cat "$W/out")"
+else
+  echo "  SKIP the quarantine mark (macOS only)"
+fi
+
+echo "run_setup_line with a build and a setup file"
+# The fake line shows which kempt runs it and where kempt's installer would
+# install, then puts kempt's release in place, as kempt init's apply does.
+build
+printf '%s\n' 'echo "the line runs: $("$HOME/.local/bin/kempt" version)"' \
+  'echo "kempt installer into: ${KEMPT_INSTALL_DIR:-default}"' \
+  'printf "#!/bin/sh\necho \"kempt 0.128.0 (rel0001, 2026-12-10)\"\n" >"$HOME/.local/bin/kempt"' >"$W/site/line.sh"
+WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" WALK_KEMPT_ASIDE="$W/aside" WALK_SETUP_URL="file://$W/site/missing.sh" \
+  WALK_SETUP_FILE="$W/site/line.sh" run run_setup_line &&
+  grep -qF 'the line runs: kempt 0.128.0 (pr0001, 2026-12-11)' "$W/out" &&
+  grep -qF "kempt installer into: $W/aside" "$W/out" &&
+  grep -qF "$(printf 'kempt\tafter-line\tkempt 0.128.0 (rel0001, 2026-12-10)\tkempt 0.128.0 (pr0001, 2026-12-11)')" "$W/ev/build.tsv" &&
+  [ "$("$W/home/.local/bin/kempt" version)" = "kempt 0.128.0 (pr0001, 2026-12-11)" ] &&
+  [ "$("$W/home/.local/bin/alpha" version)" = "alpha 1.2.0 (pr0001, 2026-12-11)" ] &&
+  ok "kempt's build runs the line, its installer aside, and after it every tool's build, kempt's again, is put in place" ||
+  fail "kempt first: $(cat "$W/out"; cat "$W/ev/build.tsv")"
+
+fresh
+printf 'echo "ran the pull request.s own setup"\n' >"$W/site/own-line.sh"
+WALK_SETUP_URL="file://$W/site/missing.sh" WALK_SETUP_FILE="$W/site/own-line.sh" run run_setup_line &&
+  grep -qF 'ran the pull request' "$W/out" && cmp -s "$W/site/own-line.sh" "$W/ev/setup.sh" &&
+  grep -qF "==> ok run_setup_line: $W/site/own-line.sh, in place of file://$W/site/missing.sh, ran to the end" "$W/out" &&
+  ok "a setup file runs in place of the fetched line, and is the evidence's setup.sh" || fail "setup file: $(cat "$W/out")"
 
 echo "check_addresses"
 fresh

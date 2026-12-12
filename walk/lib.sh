@@ -32,6 +32,15 @@
 #   WALK_FROM       the updating person's releases, tool=version pairs
 #                   (default: each core tool's release before latest)
 #   WALK_API        the access service (default: https://api.subaud.tools)
+#   WALK_BUILD      a folder holding a pull request's build, one
+#                   <tool>_<os>_<arch>.tar.gz per tool and system, as the
+#                   release step packages them (put_build)
+#   WALK_SETUP_FILE a setup.sh to run in place of the one fetched from
+#                   WALK_SETUP_URL (a pull request's own setup line)
+#   WALK_STARTER_REF a branch of the starter for kempt to follow before the
+#                   line (follow_starter_ref)
+#   WALK_PLATFORM   <os>_<arch> of this machine's tarballs (default: from
+#                   uname, as go-release names them: darwin_arm64, linux_amd64)
 
 WALK_LIB_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 WALK_SELF="$WALK_LIB_DIR/$(basename -- "$0")"
@@ -80,6 +89,15 @@ WALK_FIXTURES="${WALK_FIXTURES:-$WALK_LIB_DIR/fixtures}"
 WALK_CORE="${WALK_CORE:-kempt muster galley cast scratch creel diazo billet}"
 WALK_API="${WALK_API:-https://api.subaud.tools}"
 WALK_FROM="${WALK_FROM:-}"
+# A pull request's build, setup line and starter branch (each empty: what is
+# live), and where put_build puts each binary: where kempt installs them.
+WALK_BUILD="${WALK_BUILD:-}"
+WALK_SETUP_FILE="${WALK_SETUP_FILE:-}"
+WALK_STARTER_REF="${WALK_STARTER_REF:-}"
+WALK_BIN="${WALK_BIN:-$HOME/.local/bin}"
+# While kempt's build runs the line, kempt's installer (which the line runs
+# again for someone keeping their own setup) installs here instead.
+WALK_KEMPT_ASIDE="${WALK_KEMPT_ASIDE:-${walk_tmp%/}/walk-kempt-installer}"
 export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_NODE WALK_TOOLS WALK_PAGES WALK_NO_LOGIN WALK_CMD_WAIT
 
 # ---- reporting -----------------------------------------------------------------
@@ -265,14 +283,30 @@ prepare_token() {
 }
 
 # run_setup_line: the line the site gives, with no key, as a person pastes it:
-# the script is fetched to the evidence folder, then that copy is run.
+# the script is fetched to the evidence folder, then that copy is run. With
+# WALK_SETUP_FILE (a pull request's own setup.sh) that file is the copy, in
+# place of the fetched one. Before it, follow_starter_ref (WALK_STARTER_REF)
+# and kempt's build (put_build before-line); after it, the rest of the build
+# (put_build after-line).
 run_setup_line() {
-  printf '$ curl -fsSL %s | sh -s --\n' "$WALK_SETUP_URL"
-  # Fetched once and run from the saved copy, as sh reads it from the pipe:
-  # a failed fetch then stops the step (a pipe into sh would hide it), and
-  # the copy in the evidence is the script that ran.
-  curl -fsSL "$WALK_SETUP_URL" -o "$WALK_EVIDENCE/setup.sh" ||
-    step_fail run_setup_line "could not fetch $WALK_SETUP_URL"
+  [ -z "$WALK_STARTER_REF" ] || follow_starter_ref
+  kempt_first=0
+  if build_has kempt; then
+    put_build before-line
+    kempt_first=1
+  fi
+  if [ -n "$WALK_SETUP_FILE" ]; then
+    printf '$ sh -s -- < %s   (in place of curl -fsSL %s)\n' "$WALK_SETUP_FILE" "$WALK_SETUP_URL"
+    cp "$WALK_SETUP_FILE" "$WALK_EVIDENCE/setup.sh" ||
+      step_fail run_setup_line "could not read the setup line's file $WALK_SETUP_FILE"
+  else
+    printf '$ curl -fsSL %s | sh -s --\n' "$WALK_SETUP_URL"
+    # Fetched once and run from the saved copy, as sh reads it from the pipe:
+    # a failed fetch then stops the step (a pipe into sh would hide it), and
+    # the copy in the evidence is the script that ran.
+    curl -fsSL "$WALK_SETUP_URL" -o "$WALK_EVIDENCE/setup.sh" ||
+      step_fail run_setup_line "could not fetch $WALK_SETUP_URL"
+  fi
   # Its output goes straight to the terminal, as a person's does. For the
   # failure's one line it is read back from the recording, which asciinema
   # writes as it goes: the events written after this point.
@@ -280,7 +314,15 @@ run_setup_line() {
   from=0
   [ ! -f "$cast" ] || from="$(wc -c <"$cast" | tr -d ' ')"
   rc=0
-  sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
+  if [ "$kempt_first" = 1 ]; then
+    # kempt's build runs the line. setup.sh runs kempt's installer again for
+    # someone keeping their own setup, before kempt layer add: it installs
+    # the release aside, so the build is the kempt that adds the layer, as
+    # the installer will install it once the build is released.
+    KEMPT_INSTALL_DIR="$WALK_KEMPT_ASIDE" sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
+  else
+    sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
+  fi
   # What the line printed is kept in setup-out.txt, for the failure's one
   # line and for a person's own checks (which branch of setup.sh it took).
   out="$WALK_EVIDENCE/setup-out.txt"
@@ -295,7 +337,192 @@ run_setup_line() {
     exit 1
   fi
   walk_login_env
-  step_ok run_setup_line "curl -fsSL $WALK_SETUP_URL | sh -s -- ran to the end"
+  if [ -n "$WALK_SETUP_FILE" ]; then
+    step_ok run_setup_line "$WALK_SETUP_FILE, in place of $WALK_SETUP_URL, ran to the end (sh -s --)"
+  else
+    step_ok run_setup_line "curl -fsSL $WALK_SETUP_URL | sh -s -- ran to the end"
+  fi
+  put_build after-line
+}
+
+# ---- a pull request's build ----------------------------------------------------
+
+# walk_platform: <os>_<arch> as go-release names a tarball for this machine.
+walk_platform() {
+  if [ -n "${WALK_PLATFORM:-}" ]; then
+    printf '%s\n' "$WALK_PLATFORM"
+    return 0
+  fi
+  case "$(uname -m)" in
+    x86_64 | amd64) a=amd64 ;;
+    arm64 | aarch64) a=arm64 ;;
+    *) a="$(uname -m)" ;;
+  esac
+  printf '%s_%s\n' "$(uname -s | tr '[:upper:]' '[:lower:]')" "$a"
+}
+
+# build_tools: each tool the build holds a tarball of, for any system, one a
+# line: <tool> of <tool>_<os>_<arch>.tar.gz.
+build_tools() {
+  for f in "$WALK_BUILD"/*_*_*.tar.gz; do
+    [ -f "$f" ] || continue
+    b="${f##*/}"
+    b="${b%.tar.gz}"
+    printf '%s\n' "${b%_*_*}"
+  done | sort -u
+}
+
+# build_has <tool>: the build holds a tarball of the tool.
+build_has() {
+  [ -n "$WALK_BUILD" ] || return 1
+  build_tools | grep -qxF -- "$1"
+}
+
+# bin_version <path>: the first line its `version` prints, or none when it
+# isn't there. Prints why, and returns 1, when it doesn't run.
+bin_version() {
+  if [ ! -e "$1" ]; then
+    printf 'none\n'
+    return 0
+  fi
+  vo="$WALK_EVIDENCE/.build-version"
+  rc=0
+  walk_run "$vo" "$1" version || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf 'version %s' "$(said "$rc" "$vo")"
+    rm -f "$vo"
+    return 1
+  fi
+  head -n 1 "$vo"
+  rm -f "$vo"
+}
+
+# put_build <before-line|after-line>: puts the pull request's build in place
+# at $WALK_BIN/<tool>, from WALK_BUILD's <tool>_<os>_<arch>.tar.gz for this
+# machine: before the line only kempt's (the line runs kempt), after it every
+# tool's, kempt's again included (the line's kempt replaces itself with its
+# release). Each tool's `version` before and after goes in build.tsv (tool,
+# when, before, after); a tool whose page server is running is stopped, so
+# its page is the build's. The build is the tarballs' binaries as they are:
+# on a Mac, go build signs a binary ad hoc, and one that isn't quarantined
+# (download-artifact and tar mark nothing) runs with no question from
+# Gatekeeper; a quarantine mark, which a local build never has, is cleared.
+# One that doesn't run fails the step, with what codesign says.
+put_build() {
+  [ -n "$WALK_BUILD" ] || return 0
+  when="$1"
+  [ -d "$WALK_BUILD" ] || step_fail put_build "the build folder $WALK_BUILD isn't there"
+  all="$(build_tools)"
+  [ -n "$all" ] || step_fail put_build "the build ($WALK_BUILD) holds no <tool>_<os>_<arch>.tar.gz"
+  if [ "$when" = before-line ]; then
+    tools=kempt
+  else
+    tools="$(printf '%s' "$all" | tr '\n' ' ')"
+  fi
+  plat="$(walk_platform)"
+  missing=""
+  for t in $tools; do
+    [ -f "$WALK_BUILD/${t}_$plat.tar.gz" ] || missing="$missing${missing:+, }${t}_$plat.tar.gz"
+  done
+  if [ -n "$missing" ]; then
+    has=""
+    for f in "$WALK_BUILD"/*.tar.gz; do
+      if [ -f "$f" ]; then has="$has${has:+, }${f##*/}"; fi
+    done
+    step_fail put_build "the build has no tarball for this machine ($plat) of: $missing (it has: ${has:-nothing})"
+  fi
+  mkdir -p "$WALK_BIN" || step_fail put_build "could not make $WALK_BIN"
+  state="$(walk_state_dir)"
+  said_line=""
+  stopped=""
+  for t in $tools; do
+    tarball="$WALK_BUILD/${t}_$plat.tar.gz"
+    before="$(bin_version "$WALK_BIN/$t")" || before="one that doesn't run ($before)"
+    x="$(mktemp -d "${walk_tmp%/}/walk-build.XXXXXX")" || step_fail put_build "could not make a folder to unpack $tarball"
+    tar -xzf "$tarball" -C "$x" 2>"$x.err" || {
+      why="$(last_line "$x.err")"
+      rm -rf "$x" "$x.err"
+      step_fail put_build "could not unpack ${tarball##*/}: $why"
+    }
+    rm -f "$x.err"
+    if [ ! -f "$x/$t" ] || [ ! -s "$x/$t" ]; then
+      rm -rf "$x"
+      step_fail put_build "${tarball##*/} holds no $t binary at its top, as go-release packages it"
+    fi
+    if ! { cp "$x/$t" "$WALK_BIN/.$t.walk-build" && chmod 755 "$WALK_BIN/.$t.walk-build" &&
+      mv -f "$WALK_BIN/.$t.walk-build" "$WALK_BIN/$t"; }; then
+      rm -rf "$x"
+      step_fail put_build "could not put $t's build at $WALK_BIN/$t"
+    fi
+    rm -rf "$x"
+    # A binary built on the machine has no quarantine mark; one marked (a
+    # download the browser made) is killed by Gatekeeper when it runs.
+    cleared=""
+    if command -v xattr >/dev/null 2>&1 && xattr -p com.apple.quarantine "$WALK_BIN/$t" >/dev/null 2>&1; then
+      xattr -d com.apple.quarantine "$WALK_BIN/$t" || step_fail put_build "could not clear the quarantine mark on $t's build"
+      cleared=" (its quarantine mark cleared, as a local build has none)"
+    fi
+    after="$(bin_version "$WALK_BIN/$t")" || {
+      sig=""
+      if command -v codesign >/dev/null 2>&1; then
+        sig="; codesign -v says: $(codesign -v "$WALK_BIN/$t" 2>&1 | tail -n 1)"
+      fi
+      step_fail put_build "$t's build at $WALK_BIN/$t doesn't run: $after$sig"
+    }
+    printf '%s\t%s\t%s\t%s\n' "$t" "$when" "$before" "$after" >>"$WALK_EVIDENCE/build.tsv"
+    if [ -f "$state/$t/live/serve.json" ]; then
+      so="$WALK_EVIDENCE/.build-serve"
+      rc=0
+      walk_run "$so" "$WALK_BIN/$t" serve --stop || rc=$?
+      [ "$rc" = 0 ] || step_fail put_build "$t serve --stop, to stop the page server the line started, $(said "$rc" "$so")"
+      rm -f "$so"
+      stopped="$stopped${stopped:+, }$t"
+    fi
+    said_line="$said_line${said_line:+; }$t: $before -> $after$cleared"
+  done
+  [ -z "$stopped" ] || said_line="$said_line; stopped the page server the line started for $stopped, so the build serves it"
+  if [ "$when" = before-line ]; then
+    step_ok put_build "kempt's build is in place before the line, which runs it: $said_line"
+  else
+    step_ok put_build "the build replaced what the line installed: $said_line"
+  fi
+}
+
+# build_line_left <tool>: the version the line left before put_build
+# replaced it (build.tsv's after-line row), or nothing for a tool the build
+# doesn't hold.
+build_line_left() {
+  [ -f "$WALK_EVIDENCE/build.tsv" ] || return 0
+  awk -F'\t' -v t="$1" '$1 == t && $2 == "after-line" { print $3 }' "$WALK_EVIDENCE/build.tsv"
+}
+
+# follow_starter_ref: kempt follows the starter's branch $WALK_STARTER_REF
+# when the line runs, as follow_starter puts it at its previous release: its
+# checkout (still on main) is reset to the branch's head, and the line's
+# kempt update (git pull --rebase) puts main under the branch's commits,
+# which is what merging the branch makes. setup.sh's kempt init clones the
+# starter's main, so someone whose kempt follows nothing yet gets kempt's
+# installer and kempt init with the starter first, and the line takes kempt
+# update. Someone whose kempt follows their own repo takes the starter as a
+# layer, which the line adds from main: the step fails for them.
+follow_starter_ref() {
+  ref="$WALK_STARTER_REF"
+  base="$(kempt_state_field repo_url)"
+  if [ -z "$base" ]; then
+    install_kempt follow_starter_ref
+    printf '$ kempt init -yes -profile suite %s\n' "$WALK_STARTER"
+    kempt init -yes -profile suite "$WALK_STARTER" || step_fail follow_starter_ref "kempt init of the starter failed (above)"
+    base="$(kempt_state_field repo_url)"
+  fi
+  is_starter "$base" ||
+    step_fail follow_starter_ref "kempt follows ${base:-nothing}, not the starter: the starter's branch $ref can only be followed by a kempt whose base is the starter"
+  printf '$ git -C %s fetch origin %s && git reset --hard origin/%s\n' "$WALK_KEMPT_REPO" "$ref" "$ref"
+  git -C "$WALK_KEMPT_REPO" fetch --quiet origin "+refs/heads/$ref:refs/remotes/origin/$ref" ||
+    step_fail follow_starter_ref "could not fetch the starter's branch $ref"
+  git -C "$WALK_KEMPT_REPO" reset --quiet --hard "origin/$ref" ||
+    step_fail follow_starter_ref "could not reset the starter's checkout to its branch $ref"
+  head="$(git -C "$WALK_KEMPT_REPO" rev-parse --short=12 HEAD)"
+  step_ok follow_starter_ref "kempt follows the starter at its branch $ref ($head): its checkout was reset to the branch, for the line's kempt update to put main under it"
 }
 
 # cast_output_since <cast> <byte-offset>: the terminal output an asciinema
@@ -674,6 +901,19 @@ check_followed() {
   done
   head="$(git -C "$WALK_KEMPT_REPO" rev-parse HEAD 2>/dev/null)" || head=""
   want="$(git -C "$WALK_KEMPT_REPO" rev-parse origin/main 2>/dev/null)" || want=""
+  if [ -n "$WALK_STARTER_REF" ]; then
+    # Following the starter's branch: origin/main's head with every commit
+    # of the branch on it (git cherry marks one missing from HEAD with +).
+    ref="$WALK_STARTER_REF"
+    git -C "$WALK_KEMPT_REPO" merge-base --is-ancestor origin/main HEAD 2>/dev/null ||
+      step_fail check_followed "the starter's checkout is at ${head:-nothing}, which doesn't hold origin/main's head ${want:-unknown}"
+    fork="$(git -C "$WALK_KEMPT_REPO" merge-base origin/main "origin/$ref" 2>/dev/null)" ||
+      step_fail check_followed "the starter's checkout has no origin/$ref to compare with"
+    lost="$(git -C "$WALK_KEMPT_REPO" cherry HEAD "origin/$ref" "$fork" | grep -c '^+')" || lost=0
+    [ "$lost" = 0 ] || step_fail check_followed "the starter's checkout at $(printf '%s' "$head" | cut -c1-12) lacks $lost of the branch $ref's commits"
+    step_ok check_followed "the line took kempt update, kempt still follows the starter as its base with no subaud layer, and its checkout ($(printf '%s' "$head" | cut -c1-12)) is origin/main with the branch $ref's commits on it"
+    return 0
+  fi
   if [ -z "$head" ] || [ "$head" != "$want" ]; then
     step_fail check_followed "the starter's checkout is at ${head:-nothing}, not origin/main's head ${want:-unknown}"
   fi
@@ -992,10 +1232,18 @@ check_updated() {
   moved=""
   bad=""
   while IFS="$(printf '\t')" read -r t v latest; do
-    now="$(installed_version "$t")" || {
-      bad="$bad${bad:+; }$now"
-      continue
-    }
+    # A tool of the pull request's build: the version the line left, before
+    # put_build replaced it.
+    left="$(build_line_left "$t")"
+    if [ -n "$left" ]; then
+      now="$(printf '%s\n' "$left" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+      [ -n "$now" ] || now="$left"
+    else
+      now="$(installed_version "$t")" || {
+        bad="$bad${bad:+; }$now"
+        continue
+      }
+    fi
     if [ "$now" = "$v" ]; then
       bad="$bad${bad:+; }$t is still at $v, the release it was installed at (latest is $latest)"
     elif [ "$now" = "$latest" ]; then

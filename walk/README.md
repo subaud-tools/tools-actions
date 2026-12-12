@@ -39,11 +39,13 @@ step's name.
 |---|---|
 | `stock_machine` | Makes the runner look like a person's machine where GitHub's image differs in a way a person would see. Ubuntu: the image's `~/.bash_profile` (stock Ubuntu has none, so login shells read `~/.profile`, where the setup line writes the PATH) is moved into the evidence. macOS: the runner is allowed to control Google Chrome by AppleScript (TCC), standing in for the person clicking OK when macOS asks, since cast opens its window that way; Chrome's quarantine mark is cleared, standing in for the person clicking Open when Gatekeeper asks about an app downloaded from the Internet (the image installs Chrome with Homebrew); and Chrome's `First Run` file is written, standing in for the person clicking Start on Chrome's first-run dialog. Either dialog holds cast's AppleScript until it times out. Runs before the recording. |
 | `prepare_token` | `$SUBAUD_TOKEN` is written to `~/.config/subaud/token` (mode 600), where setup.sh's connect step looks before it asks for a key, then unset, so the tools read the file as a person's do. Runs before the recording. |
-| `run_setup_line` | The line a person pastes, `curl -fsSL https://subaud.tools/setup.sh \| sh -s --`, runs to the end. The script is fetched live once into the evidence folder (a failed fetch fails the step, which a pipe into `sh` could hide), and that saved copy is what runs, read by `sh -s --` as from the pipe. Its output goes straight to the terminal, as a person's does. When it fails, the FAILED line comes straight after the line's own output and quotes its last line, read back from `terminal.cast` (asciinema writes it as it goes; escapes and carriage-return redraws removed): `the setup line failed with exit N: subaud setup: …` for an error of setup.sh's own, or `the setup line stopped with exit N and no message; its last line was: …` when it printed none. The walk's own checks (`after-setup.txt`) follow under the heading `==> the walk's own checks after the failure:`. |
+| `run_setup_line` | The line a person pastes, `curl -fsSL https://subaud.tools/setup.sh \| sh -s --`, runs to the end. With a pull request's own setup line (`WALK_SETUP_FILE`), that file runs in place of the fetched one and is the evidence's `setup.sh`. The script is fetched live once into the evidence folder (a failed fetch fails the step, which a pipe into `sh` could hide), and that saved copy is what runs, read by `sh -s --` as from the pipe. Its output goes straight to the terminal, as a person's does. When it fails, the FAILED line comes straight after the line's own output and quotes its last line, read back from `terminal.cast` (asciinema writes it as it goes; escapes and carriage-return redraws removed): `the setup line failed with exit N: subaud setup: …` for an error of setup.sh's own, or `the setup line stopped with exit N and no message; its last line was: …` when it printed none. The walk's own checks (`after-setup.txt`) follow under the heading `==> the walk's own checks after the failure:`. |
+| `put_build` | Only with a pull request's build (`WALK_BUILD`, walk.yml's `build`). Inside `run_setup_line`: before the line, kempt's build alone (the line runs kempt); after it, every tool's, kempt's again (the line's kempt apply replaces kempt with its release). Each `<tool>_<os>_<arch>.tar.gz` for this machine (`darwin_arm64`, `linux_amd64`) is unpacked and its binary put at `~/.local/bin/<tool>`; its `version` before and after go in `build.tsv` and the step's one line, `<tool>: <before> -> <after>` for each. A tool whose page server the line started is stopped (`<tool> serve --stop`), so its page is the build's. A tool with a tarball for another system but none for this one, a tarball without its binary, or a binary that doesn't run (with what `codesign -v` says on a Mac) fails the step, naming it. A quarantine mark, which a local build never has, is cleared and the line says so. |
+| `follow_starter_ref` | Only with `WALK_STARTER_REF` (walk.yml's `starter_ref`), first in `run_setup_line`. kempt follows the starter's branch as `follow_starter` follows its previous release: the checkout (still on main) is `git reset --hard` to the branch's head, and the line's `kempt update` (`git pull --rebase`) puts main under it, which is what merging it makes. Someone whose kempt follows nothing yet gets kempt's installer and `kempt init` with the starter first, so their line takes `kempt update`; someone whose kempt follows their own repo (own-setup) fails the step: the line adds the starter as a layer from main. |
 | `follow_starter` | Already on kempt. kempt's installer (`curl -fsSL https://kempt.tools/install.sh \| sh`, gated, so after `prepare_token`), `kempt init -yes -profile suite https://github.com/subaud-tools/starter.git`, then the checkout (`~/.config/kempt/repo`) put back with `git reset --hard` to the starter's previous release and `kempt apply -yes`, which pulls nothing. The starter has no release tags, so its previous release (`previous_starter`) is the second line of `git log -2 --format=%H -- kempt.toml` in that checkout. |
-| `check_followed` | The line printed "Checking the suite…" (setup.sh's `kempt update` branch, not `kempt init`), kempt's `state.json` still names the starter as its base with no `subaud` layer, and the checkout is at `origin/main`'s head. |
+| `check_followed` | The line printed "Checking the suite…" (setup.sh's `kempt update` branch, not `kempt init`), kempt's `state.json` still names the starter as its base with no `subaud` layer, and the checkout is at `origin/main`'s head; following a starter branch, `origin/main`'s head with every commit of the branch on it (`git cherry`). |
 | `install_previous` | Updating from an older install. For each core tool (kempt, muster, galley, cast, scratch, creel, diazo, billet) the access service's `GET /versions/<tool>` lists its fully signed releases, oldest first, and `/dl/<tool>/latest` names its latest (read as kempt's installer reads it, through `POST /links`), both asked with the token `prepare_token` wrote, from a curl config that never reaches a command line or the evidence. The release each starts from is the one the walk's `from` input (`WALK_FROM`, `tool=version` pairs) names, which must be listed and not the latest; any tool left out starts from the release just before latest; a tool with only one listed release fails the step. They are kept in `previous.tsv` (tool, from, latest). Then kempt's installer with `KEMPT_VERSION` at kempt's, `follow_starter`, and `version = "X.Y.Z"` written under each core tool's download step in the starter's checkout, `kempt apply -yes` (with `setup = true` it takes that release's setup too), and the checkout put back with `git checkout -- kempt.toml`. Each tool must then report the release it was pinned to. The line's `kempt update` brings them up to date. What an older setup.sh left besides kempt and the tools (its PATH lines, `~/subaud-start`) isn't made. |
-| `check_updated` | Each core tool's `<tool> version` now names a release other than the one `install_previous` installed, and it is the release `/dl/<tool>/latest` names. Every tool is checked; a failure names each that didn't move, or moved but not to latest. |
+| `check_updated` | Each core tool's `<tool> version` now names a release other than the one `install_previous` installed, and it is the release `/dl/<tool>/latest` names; for a tool of a pull request's build, the version the line left, before `put_build` replaced it. Every tool is checked; a failure names each that didn't move, or moved but not to latest. |
 | `follow_own_repo` | Keeping their own setup. `fixtures/own-setup/` (their kempt repo: profile `mine`, linking `config/own/aliases` to `~/.config/own/aliases` and `claude/CLAUDE.md` to `~/.claude/CLAUDE.md`) is copied outside the home (`$WALK_OWN_REPO`, default `$TMPDIR/walk-own-kempt`) and made a git repo with one commit, standing in for their GitHub repo; Claude Code's installer (someone keeping their Claude Code rules has it, and kempt links nothing into `~/.claude` without it); kempt's installer and `kempt init -yes -profile mine <that repo>`; then they append `- my own rule, added by hand` to `~/.claude/CLAUDE.md`, through the link into their checkout. setup.sh then takes its `kempt layer add -under subaud` branch. |
 | `check_own_setup` | kempt's state still names their repo as the base, with the starter as the layer `subaud`; `~/.config/own/aliases` and `~/.claude/CLAUDE.md` are still links into their checkout holding every line of the fixture's file; and their own line is still in `~/.claude/CLAUDE.md`. A failure names the file. |
 | `check_addresses` | WSL stand-in. Each tool with a page, started as `<tool> serve` with no `--no-open` (there is no xdg-open), prints a `http://127.0.0.1:<port>` address within 30 seconds (its own, or the running server's, as "is running: <addr>") and a server answers there. Every tool's serve is run, even one already serving; the step fails naming each that printed no usable address, with what it printed. |
@@ -99,7 +101,7 @@ artifact `walk-<person>-<system>`, kept 30 days:
   shortened); `terminal.cast` (asciinema) and `terminal.txt` beside it.
 - `pages/<tool>.mp4` and `pages/<tool>.png`, `pages/<tool>.log` (page errors and refused requests), `pages/<tool>.txt` (the text the page showed),
   `pages/pages.json`, and each page server's log.
-- `steps.tsv`, `summary.md`, `setup.sh` (the script the line ran), `previous.tsv` (the updating person's releases: tool, from, latest), `setup-out.txt` (what the line printed, read back from `terminal.cast`), `kempt-install.sh` (kempt's installer, for the people already on kempt), `kempt-plan.txt` (the WSL stand-in),
+- `steps.tsv`, `summary.md`, `setup.sh` (the script the line ran), `build.tsv` (a pull request's build: tool, before-line or after-line, the version before, the build's), `previous.tsv` (the updating person's releases: tool, from, latest), `setup-out.txt` (what the line printed, read back from `terminal.cast`), `kempt-install.sh` (kempt's installer, for the people already on kempt), `kempt-plan.txt` (the WSL stand-in),
   `kempt-doctor.txt`, `tools.txt`, `cast-list.json`, `session-pane.txt`, `agent-process.txt`,
   `processes.txt`.
 
@@ -122,18 +124,81 @@ jobs:
       SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
 ```
 
-Pin an exact release tag, never a branch. `person` is one of the scripts
+Pin an exact release tag, never a branch. The artifact is named
+`walk-<person>-<system>`, with `-build` on the end when `build` is given. `person` is one of the scripts
 above: `new-to-kempt`, `already-on-kempt`, `own-setup`, `updating` or `wsl-stand-in`.
 `from` (updating only) names the releases the person updates from, as
 `tool=version` pairs (`muster=0.48.1 galley=0.30.0`), each one the access
 service lists; any core tool left out starts from its release before latest.
 Left empty, every core tool starts from its release before latest.
+A pull request walks its own change with three more inputs, each empty by
+default (what is live):
+
+- `build`: the name of an artifact an earlier job of the calling run uploaded
+  (the walk's job `needs` it), holding `<tool>_<os>_<arch>.tar.gz` for each
+  tool, as go-release packages them: the tool's binary, named for it, at the
+  tarball's top. `darwin_arm64` for `macos`, `linux_amd64` for `ubuntu` and
+  `ubuntu-container`. See `put_build` and [A pull request's build](#a-pull-requests-build).
+- `setup_line`: a path in the calling repo (`sites/subaud.tools/setup.sh`).
+  The walk checks out the calling repo at the run's commit and runs that file
+  in place of `https://subaud.tools/setup.sh`.
+- `starter_ref`: a branch of the starter for kempt to follow
+  (`follow_starter_ref`). Not for `own-setup`.
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      # ... build <tool>_darwin_arm64.tar.gz and <tool>_linux_amd64.tar.gz
+      - uses: actions/upload-artifact@<sha> # vX.Y.Z
+        with:
+          name: pr-build
+          path: dist/*.tar.gz
+  walk:
+    needs: build
+    uses: subaud-tools/tools-actions/.github/workflows/walk.yml@vX.Y.Z
+    with:
+      person: new-to-kempt
+      build: pr-build
+    secrets:
+      SUBAUD_TOKEN: ${{ secrets.SUBAUD_TOKEN }}
+```
+
 `systems` is a JSON list of `macos` (the `macos-26` runner), `ubuntu`
 (`ubuntu-26.04`) and `ubuntu-container` (the WSL stand-in, on
 `ubuntu-26.04`); each person's systems are in the table above. One job runs
 per system, and the Mac minutes are billed to the calling repo (free in a
 public one). A pull request from a fork gets no secret, so its walk stops at
 `prepare_token`.
+
+## A pull request's build
+
+kempt installs only signed releases, so a build is put in place after the
+line, and the checks and pages after it run the build. What that means:
+
+- **Its version.** Stamp it as go-release does, `<tool> <version> (<commit>,
+  <date>)`, with the latest release's version and the pull request's commit.
+  kempt's setup step for a tool reporting a version above the latest release
+  looks for that release, which doesn't exist, and fails; and kempt's own
+  build, put in before the line, reporting a version older than latest (or
+  none, `dev`), is self-updated away by the line's `kempt update`, which then
+  runs the release.
+- **On a Mac.** `go build` signs a darwin/arm64 binary ad hoc (`codesign -dv`
+  says `adhoc,linker-signed`), and macOS runs it: download-artifact and tar
+  leave no quarantine mark, and only a marked binary is killed by Gatekeeper
+  (exit 137). kempt checks the family's Developer ID only on what it
+  downloads, never on the binary in place.
+- **kempt afterwards.** `kempt doctor` (`check_kempt`) sees each build as a
+  pending change, "replace a local build of <tool>", which it reports as
+  info, not a finding, so it passes. `kempt apply` or `kempt update` would put
+  the release back; the walk runs neither after `put_build`.
+- **kempt's own build** runs the line (`put_build` before it). setup.sh runs
+  kempt's installer again for someone keeping their own setup; while the
+  build runs the line, that installer installs into `$WALK_KEMPT_ASIDE`, so
+  the build is the kempt that adds the layer, as the installer will install
+  it once the build is released. The line's kempt apply puts kempt's release
+  in place, so after the line the build goes in again.
 
 ## Running it
 
@@ -158,4 +223,8 @@ after the walk, so the machine is as GitHub made it while the line runs.
 `tests/test.sh` checks the steps and the reporting with fake tools and a
 throwaway HOME; CI runs it. The walk itself is proven by
 `.github/workflows/walk-self-test.yml`, which walks every person on each of
-their systems on any pull request that changes `walk/` or `walk.yml`.
+their systems on any pull request that changes `walk/` or `walk.yml`, and
+new-to-kempt with a build of kempt and muster. The core tools' repos are
+private, so that build is a stand-in made in the same run: their latest
+releases repacked with the commit stamp changed to the pull request's, the
+darwin binaries signed ad hoc as go build signs them.
