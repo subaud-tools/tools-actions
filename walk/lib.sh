@@ -32,6 +32,19 @@
 #   WALK_FROM       the updating person's releases, tool=version pairs
 #                   (default: each core tool's release before latest)
 #   WALK_API        the access service (default: https://api.subaud.tools)
+#   WALK_BUILD      a folder holding a pull request's build, one
+#                   <tool>_<os>_<arch>.tar.gz per tool and system, as the
+#                   release step packages them (put_build)
+#   WALK_BUILD_TOOLS the tools the caller built, space-separated (default:
+#                   each the build holds a tarball of)
+#   WALK_BUILD_COMMIT the caller's head commit, which each build's version
+#                   must carry
+#   WALK_SETUP_FILE a setup.sh to run in place of the one fetched from
+#                   WALK_SETUP_URL (a pull request's own setup line)
+#   WALK_STARTER_REF a branch of the starter for kempt to follow before the
+#                   line (follow_starter_ref)
+#   WALK_PLATFORM   <os>_<arch> of this machine's tarballs (default: from
+#                   uname, as go-release names them: darwin_arm64, linux_amd64)
 
 WALK_LIB_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 WALK_SELF="$WALK_LIB_DIR/$(basename -- "$0")"
@@ -80,6 +93,17 @@ WALK_FIXTURES="${WALK_FIXTURES:-$WALK_LIB_DIR/fixtures}"
 WALK_CORE="${WALK_CORE:-kempt muster galley cast scratch creel diazo billet}"
 WALK_API="${WALK_API:-https://api.subaud.tools}"
 WALK_FROM="${WALK_FROM:-}"
+# A pull request's build, setup line and starter branch (each empty: what is
+# live), and where put_build puts each binary: where kempt installs them.
+WALK_BUILD="${WALK_BUILD:-}"
+WALK_SETUP_FILE="${WALK_SETUP_FILE:-}"
+WALK_BUILD_TOOLS="${WALK_BUILD_TOOLS:-}"
+WALK_BUILD_COMMIT="${WALK_BUILD_COMMIT:-}"
+WALK_STARTER_REF="${WALK_STARTER_REF:-}"
+WALK_BIN="${WALK_BIN:-$HOME/.local/bin}"
+# While kempt's build runs the line, kempt's installer (which the line runs
+# again for someone keeping their own setup) installs here instead.
+WALK_KEMPT_ASIDE="${WALK_KEMPT_ASIDE:-${walk_tmp%/}/walk-kempt-installer}"
 export WALK_PERSON WALK_SYSTEM WALK_SETUP_URL WALK_ASCIINEMA WALK_AGG WALK_FFMPEG WALK_NODE WALK_TOOLS WALK_PAGES WALK_NO_LOGIN WALK_CMD_WAIT
 
 # ---- reporting -----------------------------------------------------------------
@@ -265,14 +289,34 @@ prepare_token() {
 }
 
 # run_setup_line: the line the site gives, with no key, as a person pastes it:
-# the script is fetched to the evidence folder, then that copy is run.
+# the script is fetched to the evidence folder, then that copy is run. With
+# WALK_SETUP_FILE (a pull request's own setup.sh) that file is the copy, in
+# place of the fetched one. Before it, follow_starter_ref (WALK_STARTER_REF)
+# and kempt's build (put_build before-line), watched while the line runs
+# (kempt_watch); after it, the rest of the build (put_build after-line).
 run_setup_line() {
-  printf '$ curl -fsSL %s | sh -s --\n' "$WALK_SETUP_URL"
-  # Fetched once and run from the saved copy, as sh reads it from the pipe:
-  # a failed fetch then stops the step (a pipe into sh would hide it), and
-  # the copy in the evidence is the script that ran.
-  curl -fsSL "$WALK_SETUP_URL" -o "$WALK_EVIDENCE/setup.sh" ||
-    step_fail run_setup_line "could not fetch $WALK_SETUP_URL"
+  kempt_first=0
+  build_has kempt && kempt_first=1
+  if [ -n "$WALK_STARTER_REF" ]; then
+    # kempt's build, when there is one, is the kempt that first follows the
+    # starter's branch too; that kempt init puts its release back, so the
+    # build goes in again below.
+    [ "$kempt_first" = 0 ] || put_build before-line
+    follow_starter_ref
+  fi
+  [ "$kempt_first" = 0 ] || put_build before-line
+  if [ -n "$WALK_SETUP_FILE" ]; then
+    printf '$ sh -s -- < %s   (in place of curl -fsSL %s)\n' "$WALK_SETUP_FILE" "$WALK_SETUP_URL"
+    cp "$WALK_SETUP_FILE" "$WALK_EVIDENCE/setup.sh" ||
+      step_fail run_setup_line "could not read the setup line's file $WALK_SETUP_FILE"
+  else
+    printf '$ curl -fsSL %s | sh -s --\n' "$WALK_SETUP_URL"
+    # Fetched once and run from the saved copy, as sh reads it from the pipe:
+    # a failed fetch then stops the step (a pipe into sh would hide it), and
+    # the copy in the evidence is the script that ran.
+    curl -fsSL "$WALK_SETUP_URL" -o "$WALK_EVIDENCE/setup.sh" ||
+      step_fail run_setup_line "could not fetch $WALK_SETUP_URL"
+  fi
   # Its output goes straight to the terminal, as a person's does. For the
   # failure's one line it is read back from the recording, which asciinema
   # writes as it goes: the events written after this point.
@@ -280,7 +324,21 @@ run_setup_line() {
   from=0
   [ ! -f "$cast" ] || from="$(wc -c <"$cast" | tr -d ' ')"
   rc=0
-  sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
+  if [ "$kempt_first" = 1 ]; then
+    # kempt's build runs the line. setup.sh runs kempt's installer again for
+    # someone keeping their own setup, before kempt layer add: it installs
+    # the release aside, so the build is the kempt that adds the layer, as
+    # the installer will install it once the build is released. The line
+    # runs in the background so kempt_watch can see which kempt each of its
+    # kempt commands runs.
+    KEMPT_INSTALL_DIR="$WALK_KEMPT_ASIDE" sh -s -- <"$WALK_EVIDENCE/setup.sh" &
+    line_pid=$!
+    kempt_watch_start "$line_pid"
+    wait "$line_pid" || rc=$?
+    kempt_watch_stop
+  else
+    sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
+  fi
   # What the line printed is kept in setup-out.txt, for the failure's one
   # line and for a person's own checks (which branch of setup.sh it took).
   out="$WALK_EVIDENCE/setup-out.txt"
@@ -295,7 +353,497 @@ run_setup_line() {
     exit 1
   fi
   walk_login_env
-  step_ok run_setup_line "curl -fsSL $WALK_SETUP_URL | sh -s -- ran to the end"
+  if [ -n "$WALK_SETUP_FILE" ]; then
+    step_ok run_setup_line "$WALK_SETUP_FILE, in place of $WALK_SETUP_URL, ran to the end (sh -s --)"
+  else
+    step_ok run_setup_line "curl -fsSL $WALK_SETUP_URL | sh -s -- ran to the end"
+  fi
+  [ "$kempt_first" = 0 ] || kempt_line_verdict
+  put_build after-line
+}
+
+# ---- a pull request's build ----------------------------------------------------
+
+# walk_platform: <os>_<arch> as go-release names a tarball for this machine.
+walk_platform() {
+  if [ -n "${WALK_PLATFORM:-}" ]; then
+    printf '%s\n' "$WALK_PLATFORM"
+    return 0
+  fi
+  case "$(uname -m)" in
+    x86_64 | amd64) a=amd64 ;;
+    arm64 | aarch64) a=arm64 ;;
+    *) a="$(uname -m)" ;;
+  esac
+  printf '%s_%s\n' "$(uname -s | tr '[:upper:]' '[:lower:]')" "$a"
+}
+
+# build_tools: the tools of the build: the caller's list (WALK_BUILD_TOOLS),
+# else each tool the build holds a tarball of, one a line.
+build_tools() {
+  if [ -n "$WALK_BUILD_TOOLS" ]; then
+    # shellcheck disable=SC2086  # one word per tool
+    printf '%s\n' $WALK_BUILD_TOOLS
+    return 0
+  fi
+  for f in "$WALK_BUILD"/*_*_*.tar.gz; do
+    [ -f "$f" ] || continue
+    b="${f##*/}"
+    b="${b%.tar.gz}"
+    printf '%s\n' "${b%_*_*}"
+  done | sort -u
+}
+
+# build_has <tool>: the build holds the tool.
+build_has() {
+  [ -n "$WALK_BUILD" ] || return 1
+  build_tools | grep -qxF -- "$1"
+}
+
+# bin_version <path>: the first line its `version` prints, or none when it
+# isn't there. Prints why, and returns 1, when it doesn't run.
+bin_version() {
+  if [ ! -e "$1" ]; then
+    printf 'none\n'
+    return 0
+  fi
+  vo="$WALK_EVIDENCE/.build-version"
+  rc=0
+  walk_run "$vo" "$1" version || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf 'version %s' "$(said "$rc" "$vo")"
+    rm -f "$vo"
+    return 1
+  fi
+  head -n 1 "$vo"
+  rm -f "$vo"
+}
+
+# carries_commit <version line> <commit>: one of the line's hex words, seven
+# characters or more, begins the commit (a stamp's short commit).
+carries_commit() {
+  for w in $(printf '%s' "$1" | tr -c '0-9a-f' ' '); do
+    [ "${#w}" -ge 7 ] || continue
+    case "$2" in "$w"*) return 0 ;; esac
+  done
+  return 1
+}
+
+# walk_procs: pid, ppid and arguments of every process, from ps, else /proc
+# (the WSL stand-in's container has no ps).
+walk_procs() {
+  if command -v ps >/dev/null 2>&1; then
+    ps -A -o pid=,ppid=,args= 2>/dev/null
+    return 0
+  fi
+  for d in /proc/[0-9]*; do
+    pp="$(sed -n 's/^PPid:[[:space:]]*//p' "$d/status" 2>/dev/null)" || continue
+    a="$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)" || continue
+    [ -z "$pp" ] || [ -z "$a" ] || printf '%s %s %s\n' "${d#/proc/}" "$pp" "$a"
+  done
+}
+
+# procs_named <procs-file> <names> [root]: the lines (pid ppid args) whose
+# command's base name is one of names, among root's descendants when root is
+# given.
+procs_named() {
+  awk -v names=" $2 " -v root="${3:-}" '
+    { pid[NR] = $1; ppid[NR] = $2; line[NR] = $0
+      cmd = $3; sub(/.*\//, "", cmd); cmd_of[NR] = cmd }
+    END {
+      if (root != "") {
+        inside[root] = 1
+        changed = 1
+        while (changed) {
+          changed = 0
+          for (j = 1; j <= NR; j++)
+            if ((ppid[j] in inside) && !(pid[j] in inside)) { inside[pid[j]] = 1; changed = 1 }
+        }
+      }
+      for (j = 1; j <= NR; j++)
+        if ((root == "" || (pid[j] in inside)) && index(names, " " cmd_of[j] " ")) print line[j]
+    }' "$1"
+}
+
+# file_inode <path>: the inode of the file (through a link).
+file_inode() { stat -L -c %i "$1" 2>/dev/null || stat -L -f %i "$1" 2>/dev/null; }
+
+# exe_inodes <pid>: the inodes of the files the process runs, one a line: on
+# Linux /proc/<pid>/exe's, which still reads after the file was replaced; on
+# a Mac each of lsof's txt entries (the binary, and dyld's). Nothing when the
+# process is gone.
+exe_inodes() {
+  if [ -e "/proc/$1/exe" ]; then
+    stat -L -c %i "/proc/$1/exe" 2>/dev/null
+    return 0
+  fi
+  lsof -a -p "$1" -d txt -Fi 2>/dev/null | sed -n 's/^i//p'
+}
+
+# runs_inode <pid> <inode>: the process runs the file with that inode.
+runs_inode() { exe_inodes "$1" | grep -qxF -- "$2"; }
+
+# kempt_watch_start <line-pid>: while the line runs, every kempt process
+# under it is recorded with the inode of the binary it runs (.kempt-seen:
+# pid, build or release, arguments), each time it is seen: kempt update's self-update
+# re-execs in the same process. kempt_watch_stop ends it. kempt's own apply
+# replaces the build on disk with its release (its download step's "replace
+# a local build"), which a kempt started after that runs.
+kempt_watch_start() {
+  kempt_build_inode="$(file_inode "$WALK_BIN/kempt")"
+  : >"$WALK_EVIDENCE/.kempt-seen"
+  : >"$WALK_EVIDENCE/.kempt-watch"
+  (
+    while [ -f "$WALK_EVIDENCE/.kempt-watch" ]; do
+      walk_procs >"$WALK_EVIDENCE/.kempt-procs" 2>/dev/null
+      procs_named "$WALK_EVIDENCE/.kempt-procs" kempt "$1" | while read -r pid _ args; do
+        inos="$(exe_inodes "$pid")" || inos=""
+        [ -n "$inos" ] || continue
+        if printf '%s\n' "$inos" | grep -qxF -- "$kempt_build_inode"; then w=build; else w=release; fi
+        printf '%s\t%s\t%s\n' "$pid" "$w" "$args"
+      done >>"$WALK_EVIDENCE/.kempt-seen"
+      sleep 0.2
+    done
+  ) >/dev/null 2>&1 </dev/null &
+  kempt_watcher=$!
+}
+kempt_watch_stop() {
+  rm -f "$WALK_EVIDENCE/.kempt-watch"
+  wait "$kempt_watcher" 2>/dev/null || true
+  rm -f "$WALK_EVIDENCE/.kempt-procs"
+}
+
+# kempt_line_verdict: which kempt each of the line's kempt commands ran, from
+# kempt_watch, into build.tsv (kempt, line-ran, its arguments, build or
+# release). The step fails when the line ran kempt's release for any of them
+# (a kempt started after the line's apply put the release back, or kempt
+# update's self-update re-exec), or when none was seen.
+kempt_line_verdict() {
+  seen="$WALK_EVIDENCE/.kempt-seen"
+  [ -s "$seen" ] || step_fail put_build "no kempt command of the line was seen running, so whether the line ran kempt's build is unknown"
+  ran_build=""
+  ran_release=""
+  sort -u "$seen" | while IFS="$(printf '\t')" read -r _ w args; do
+    printf 'kempt\tline-ran\t%s\t%s\n' "$args" "$w"
+  done | sort -u >"$WALK_EVIDENCE/.kempt-ran"
+  cat "$WALK_EVIDENCE/.kempt-ran" >>"$WALK_EVIDENCE/build.tsv"
+  while IFS="$(printf '\t')" read -r _ _ args w; do
+    case "$w" in
+      build) ran_build="$ran_build${ran_build:+; }$args" ;;
+      *) ran_release="$ran_release${ran_release:+; }$args" ;;
+    esac
+  done <"$WALK_EVIDENCE/.kempt-ran"
+  rm -f "$seen" "$WALK_EVIDENCE/.kempt-ran"
+  [ -z "$ran_release" ] ||
+    step_fail put_build "the line ran kempt's release, not its build, for: $ran_release (kempt put the release back during the line)"
+  kempt_line_ran="$ran_build"
+}
+
+# released_version <tool> <version line>: the X.Y.Z of the line is one of the
+# tool's releases the access service lists. Prints why not, and returns 1.
+released_version() {
+  v="$(printf '%s\n' "$2" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+  walk_api_open || {
+    printf 'no token at %s to ask the access service for the releases of %s' "$(walk_token_file)" "$1"
+    return 1
+  }
+  listed="$(tool_versions "$1")" || {
+    walk_api_close
+    printf '%s' "$listed"
+    return 1
+  }
+  walk_api_close
+  if [ -z "$v" ] || ! printf '%s\n' "$listed" | grep -qxF -- "$v"; then
+    printf "%s's build reports \"%s\", and %s isn't a release of %s (latest listed: %s): stamp the build with the latest release's version and your head commit, since kempt's setup step looks for the release by the version the binary reports" \
+      "$1" "$2" "${v:-no version}" "$1" "$(printf '%s\n' "$listed" | tail -n 1)"
+    return 1
+  fi
+}
+
+# put_build <before-line|after-line>: puts the pull request's build in place
+# at $WALK_BIN/<tool>, from WALK_BUILD's <tool>_<os>_<arch>.tar.gz for this
+# machine: before the line only kempt's (the line runs kempt), after it every
+# tool's, kempt's again included (the line's kempt replaces itself with its
+# release). The tools are the caller's (WALK_BUILD_TOOLS); a tool with no
+# tarball fails the step. Each tool's `version` must carry the caller's
+# commit (WALK_BUILD_COMMIT) and a version the access service lists as a
+# release; before and after go in build.tsv (tool, when, before, after).
+# After the line, every process the line left running a replaced binary is
+# restarted with the build (restart_replaced), or the step fails naming it.
+# On a Mac, go build signs a binary ad hoc, and one that isn't quarantined
+# (download-artifact and tar mark nothing) runs with no question from
+# Gatekeeper; a quarantine mark, which a local build never has, is cleared.
+# One that doesn't run fails the step, with what codesign says.
+put_build() {
+  [ -n "$WALK_BUILD" ] || return 0
+  when="$1"
+  [ -d "$WALK_BUILD" ] || step_fail put_build "the build folder $WALK_BUILD isn't there"
+  all="$(build_tools)"
+  [ -n "$all" ] || step_fail put_build "the build ($WALK_BUILD) holds no <tool>_<os>_<arch>.tar.gz"
+  if [ "$when" = before-line ]; then
+    tools=kempt
+  else
+    tools="$(printf '%s' "$all" | tr '\n' ' ')"
+  fi
+  plat="$(walk_platform)"
+  missing=""
+  for t in $tools; do
+    [ -f "$WALK_BUILD/${t}_$plat.tar.gz" ] || missing="$missing${missing:+, }${t}_$plat.tar.gz"
+  done
+  if [ -n "$missing" ]; then
+    has=""
+    for f in "$WALK_BUILD"/*.tar.gz; do
+      if [ -f "$f" ]; then has="$has${has:+, }${f##*/}"; fi
+    done
+    step_fail put_build "the build has no tarball for this machine ($plat) of: $missing (it has: ${has:-nothing})"
+  fi
+  mkdir -p "$WALK_BIN" || step_fail put_build "could not make $WALK_BIN"
+  # What the line left running from the binaries about to be replaced: the
+  # processes named for a tool that run its file in $WALK_BIN.
+  old="$WALK_EVIDENCE/.build-old"
+  : >"$old"
+  walk_procs >"$WALK_EVIDENCE/.build-procs" 2>/dev/null
+  for t in $tools; do
+    ino="$(file_inode "$WALK_BIN/$t")" || ino=""
+    [ -n "$ino" ] || continue
+    procs_named "$WALK_EVIDENCE/.build-procs" "$t" | while read -r pid rest; do
+      if runs_inode "$pid" "$ino"; then printf '%s %s\n' "$pid" "$rest"; fi
+    done >>"$old"
+  done
+  rm -f "$WALK_EVIDENCE/.build-procs"
+  state="$(walk_state_dir)"
+  said_line=""
+  stopped=""
+  for t in $tools; do
+    tarball="$WALK_BUILD/${t}_$plat.tar.gz"
+    before="$(bin_version "$WALK_BIN/$t")" || before="one that doesn't run ($before)"
+    x="$(mktemp -d "${walk_tmp%/}/walk-build.XXXXXX")" || step_fail put_build "could not make a folder to unpack $tarball"
+    tar -xzf "$tarball" -C "$x" 2>"$x.err" || {
+      why="$(last_line "$x.err")"
+      rm -rf "$x" "$x.err"
+      step_fail put_build "could not unpack ${tarball##*/}: $why"
+    }
+    rm -f "$x.err"
+    if [ ! -f "$x/$t" ] || [ ! -s "$x/$t" ]; then
+      rm -rf "$x"
+      step_fail put_build "${tarball##*/} holds no $t binary at its top, as go-release packages it"
+    fi
+    if ! { cp "$x/$t" "$WALK_BIN/.$t.walk-build" && chmod 755 "$WALK_BIN/.$t.walk-build" &&
+      mv -f "$WALK_BIN/.$t.walk-build" "$WALK_BIN/$t"; }; then
+      rm -rf "$x"
+      step_fail put_build "could not put $t's build at $WALK_BIN/$t"
+    fi
+    rm -rf "$x"
+    # A binary built on the machine has no quarantine mark; one marked (a
+    # download the browser made) is killed by Gatekeeper when it runs.
+    cleared=""
+    if command -v xattr >/dev/null 2>&1 && xattr -p com.apple.quarantine "$WALK_BIN/$t" >/dev/null 2>&1; then
+      xattr -d com.apple.quarantine "$WALK_BIN/$t" || step_fail put_build "could not clear the quarantine mark on $t's build"
+      cleared=" (its quarantine mark cleared, as a local build has none)"
+    fi
+    after="$(bin_version "$WALK_BIN/$t")" || {
+      sig=""
+      if command -v codesign >/dev/null 2>&1; then
+        sig="; codesign -v says: $(codesign -v "$WALK_BIN/$t" 2>&1 | tail -n 1)"
+      fi
+      step_fail put_build "$t's build at $WALK_BIN/$t doesn't run: $after$sig"
+    }
+    if [ -n "$WALK_BUILD_COMMIT" ] && ! carries_commit "$after" "$WALK_BUILD_COMMIT"; then
+      step_fail put_build "$t's build reports \"$after\", which doesn't carry the pull request's commit $(printf '%s' "$WALK_BUILD_COMMIT" | cut -c1-12): its tarball isn't this pull request's build"
+    fi
+    why="$(released_version "$t" "$after")" || step_fail put_build "$why"
+    printf '%s\t%s\t%s\t%s\n' "$t" "$when" "$before" "$after" >>"$WALK_EVIDENCE/build.tsv"
+    if [ -f "$state/$t/live/serve.json" ]; then
+      so="$WALK_EVIDENCE/.build-serve"
+      rc=0
+      walk_run "$so" "$WALK_BIN/$t" serve --stop || rc=$?
+      [ "$rc" = 0 ] || step_fail put_build "$t serve --stop, to stop the page server the line started, $(said "$rc" "$so")"
+      rm -f "$so"
+      stopped="$stopped${stopped:+, }$t"
+    fi
+    said_line="$said_line${said_line:+; }$t: $before -> $after$cleared"
+  done
+  [ -z "$stopped" ] || said_line="$said_line; stopped the page server the line started for $stopped, so the build serves it"
+  if [ "$when" = before-line ]; then
+    rm -f "$old"
+    step_ok put_build "kempt's build is in place before the line: $said_line"
+    return 0
+  fi
+  restarted="$(restart_replaced "$tools" "$old")" || step_fail put_build "$restarted"
+  rm -f "$old"
+  [ -z "$restarted" ] || said_line="$said_line; $restarted"
+  [ -z "${kempt_line_ran:-}" ] || said_line="$said_line; the line ran kempt's build for: $kempt_line_ran"
+  step_ok put_build "the build replaced what the line installed: $said_line"
+}
+
+# restart_replaced <tools> <old-procs>: every process the line left running a
+# binary put_build replaced (old-procs: pid ppid args, before it) runs the
+# build after this, or this prints which still run the release and returns
+# 1. A launchd or systemd user service whose program is one of the tools is
+# restarted; the person's session (subaud-start/start, where the agent and
+# its channels run the tools) is opened again as setup.sh's open_session
+# opens it, when cast is replaced or a process of the release outlives the
+# rest. Prints what it restarted.
+restart_replaced() {
+  done_what=""
+  for t in $1; do
+    if [ -d "$HOME/Library/LaunchAgents" ] && command -v launchctl >/dev/null 2>&1; then
+      for plist in "$HOME/Library/LaunchAgents"/*.plist; do
+        [ -f "$plist" ] || continue
+        grep -qE "\.local/bin/$t([^A-Za-z0-9_.-]|\$)" "$plist" || continue
+        label="$(basename "$plist" .plist)"
+        launchctl kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || {
+          printf 'could not restart the launchd service %s, which runs the release of %s' "$label" "$t"
+          return 1
+        }
+        done_what="$done_what${done_what:+, }launchd's $label"
+      done
+    fi
+    if [ -d "$HOME/.config/systemd/user" ] && command -v systemctl >/dev/null 2>&1; then
+      for unit in "$HOME/.config/systemd/user"/*.service; do
+        [ -f "$unit" ] || continue
+        grep -qE "\.local/bin/$t([^A-Za-z0-9_.-]|\$)" "$unit" || continue
+        systemctl --user is-active --quiet "${unit##*/}" 2>/dev/null || continue
+        systemctl --user restart "${unit##*/}" >/dev/null 2>&1 || {
+          printf 'could not restart the systemd service %s, which runs the release of %s' "${unit##*/}" "$t"
+          return 1
+        }
+        done_what="$done_what${done_what:+, }systemd's ${unit##*/}"
+      done
+    fi
+  done
+  left="$(release_left "$2" 3)"
+  reopen=0
+  case " $1 " in *" cast "*) reopen=1 ;; esac
+  [ -z "$left" ] || reopen=1
+  if [ "$reopen" = 1 ]; then
+    why="$(reopen_session)" || {
+      printf '%s' "$why"
+      return 1
+    }
+    [ -z "$why" ] || done_what="$done_what${done_what:+, }$why"
+    left="$(release_left "$2" 15)"
+  fi
+  if [ -n "$left" ]; then
+    printf 'still running the release after put_build: %s' "$left"
+    return 1
+  fi
+  [ -z "$done_what" ] || printf 'restarted with the build: %s' "$done_what"
+}
+
+# release_left <old-procs> <seconds>: waits up to seconds for every process
+# of old-procs to end, then prints those still running (pid and arguments,
+# separated by "; ").
+release_left() {
+  n=0
+  old_procs="$1"
+  wait_s="$2"
+  while :; do
+    walk_procs >"$WALK_EVIDENCE/.build-now" 2>/dev/null
+    still="$(awk 'NR == FNR { alive[$1] = 1; next } ($1 in alive) { $2 = ""; sub(/  /, " "); print }' \
+      "$WALK_EVIDENCE/.build-now" "$old_procs" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    rm -f "$WALK_EVIDENCE/.build-now"
+    [ -n "$still" ] || return 0
+    n=$((n + 1))
+    if [ "$n" -gt "$wait_s" ]; then
+      printf '%s' "$still"
+      return 0
+    fi
+    sleep 1
+  done
+}
+
+# reopen_session: the person's session opened again with the build, as
+# setup.sh's open_session opens it: the session's tmux server (cast's socket
+# for it) is stopped, then cast new with the same arguments, and cast window
+# (which must work on a Mac). Prints what it did; prints why not, and
+# returns 1, when it can't.
+reopen_session() {
+  command -v cast >/dev/null 2>&1 || return 0
+  list="$WALK_EVIDENCE/.cast-list"
+  rc=0
+  walk_run "$list" cast list --json || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf 'cast list --json, to find the session to open again, %s' "$(said "$rc" "$list")"
+    return 1
+  fi
+  socket="$("$WALK_NODE" -e '
+const [file, name] = process.argv.slice(1);
+const s = (JSON.parse(require("fs").readFileSync(file, "utf8")).sessions || []).find((x) => x.name === name);
+console.log(s ? s.socket || "" : "");
+' "$list" "$WALK_SESSION")" || socket=""
+  rm -f "$list"
+  [ -n "$socket" ] || return 0
+  case "$socket" in */*) sock_flag=-S ;; *) sock_flag=-L ;; esac
+  printf '$ tmux %s %s kill-server\n' "$sock_flag" "$socket" >&2
+  tmux "$sock_flag" "$socket" kill-server >/dev/null 2>&1 || true
+  agent_path="$(command -v "$WALK_AGENT")" || {
+    printf '%s is not on PATH to open the session again' "$WALK_AGENT"
+    return 1
+  }
+  printf '$ cast new %s --agent %s --no-sidebar --json --command %s "%s"\n' "$WALK_SESSION" "$WALK_AGENT" "$agent_path" "$WALK_PROMPT" >&2
+  new="$WALK_EVIDENCE/.cast-new"
+  rc=0
+  cast new "$WALK_SESSION" --agent "$WALK_AGENT" --no-sidebar --json --command "$agent_path" "$WALK_PROMPT" >"$new" 2>&1 </dev/null || rc=$?
+  if [ "$rc" != 0 ] && [ "$rc" != 3 ]; then
+    printf 'cast new, opening the session again with the build, exited %s: %s' "$rc" "$(last_line "$new")"
+    rm -f "$new"
+    return 1
+  fi
+  pane="$("$WALK_NODE" -e '
+try { const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log((o.socket || "") + " " + (o.pane || "")); } catch { console.log(""); }
+' "$new")" || pane=""
+  rm -f "$new"
+  # shellcheck disable=SC2086  # socket and pane, two words
+  set -- $pane
+  if [ "$#" != 2 ]; then
+    printf 'cast new opened the session again but did not name it'
+    return 1
+  fi
+  if ! cast window --socket "$1" --pane "$2" >/dev/null 2>&1 </dev/null && [ "$(uname -s)" = Darwin ]; then
+    printf "cast window couldn't open the session opened again with the build"
+    return 1
+  fi
+  printf 'the session %s (cast new, as setup.sh opens it)' "$WALK_SESSION"
+}
+
+# build_line_left <tool>: the version the line left before put_build
+# replaced it (build.tsv's after-line row), or nothing for a tool the build
+# doesn't hold.
+build_line_left() {
+  [ -f "$WALK_EVIDENCE/build.tsv" ] || return 0
+  awk -F'\t' -v t="$1" '$1 == t && $2 == "after-line" { print $3 }' "$WALK_EVIDENCE/build.tsv"
+}
+
+# follow_starter_ref: kempt follows the starter's branch $WALK_STARTER_REF
+# when the line runs, as follow_starter puts it at its previous release: its
+# checkout (still on main) is reset to the branch's head, and the line's
+# kempt update (git pull --rebase) puts main under the branch's commits,
+# which is what merging the branch makes. setup.sh's kempt init clones the
+# starter's main, so someone whose kempt follows nothing yet gets kempt (the
+# build's, when there is one; else kempt's installer) and kempt init with
+# the starter first, and the line takes kempt update. Someone whose kempt
+# follows their own repo takes the starter as a layer, which the line adds
+# from main: the step fails for them.
+follow_starter_ref() {
+  ref="$WALK_STARTER_REF"
+  base="$(kempt_state_field repo_url)"
+  if [ -z "$base" ]; then
+    walk_login_env
+    [ -x "$WALK_BIN/kempt" ] || install_kempt follow_starter_ref
+    printf '$ kempt init -yes -profile suite %s\n' "$WALK_STARTER"
+    kempt init -yes -profile suite "$WALK_STARTER" || step_fail follow_starter_ref "kempt init of the starter failed (above)"
+    base="$(kempt_state_field repo_url)"
+  fi
+  is_starter "$base" ||
+    step_fail follow_starter_ref "kempt follows ${base:-nothing}, not the starter: the starter's branch $ref can only be followed by a kempt whose base is the starter"
+  printf '$ git -C %s fetch origin %s && git reset --hard origin/%s\n' "$WALK_KEMPT_REPO" "$ref" "$ref"
+  git -C "$WALK_KEMPT_REPO" fetch --quiet origin "+refs/heads/$ref:refs/remotes/origin/$ref" ||
+    step_fail follow_starter_ref "could not fetch the starter's branch $ref"
+  git -C "$WALK_KEMPT_REPO" reset --quiet --hard "origin/$ref" ||
+    step_fail follow_starter_ref "could not reset the starter's checkout to its branch $ref"
+  head="$(git -C "$WALK_KEMPT_REPO" rev-parse --short=12 HEAD)"
+  step_ok follow_starter_ref "kempt follows the starter at its branch $ref ($head): its checkout was reset to the branch, for the line's kempt update to put main under it"
 }
 
 # cast_output_since <cast> <byte-offset>: the terminal output an asciinema
@@ -674,6 +1222,19 @@ check_followed() {
   done
   head="$(git -C "$WALK_KEMPT_REPO" rev-parse HEAD 2>/dev/null)" || head=""
   want="$(git -C "$WALK_KEMPT_REPO" rev-parse origin/main 2>/dev/null)" || want=""
+  if [ -n "$WALK_STARTER_REF" ]; then
+    # Following the starter's branch: origin/main's head with every commit
+    # of the branch on it (git cherry marks one missing from HEAD with +).
+    ref="$WALK_STARTER_REF"
+    git -C "$WALK_KEMPT_REPO" merge-base --is-ancestor origin/main HEAD 2>/dev/null ||
+      step_fail check_followed "the starter's checkout is at ${head:-nothing}, which doesn't hold origin/main's head ${want:-unknown}"
+    fork="$(git -C "$WALK_KEMPT_REPO" merge-base origin/main "origin/$ref" 2>/dev/null)" ||
+      step_fail check_followed "the starter's checkout has no origin/$ref to compare with"
+    lost="$(git -C "$WALK_KEMPT_REPO" cherry HEAD "origin/$ref" "$fork" | grep -c '^+')" || lost=0
+    [ "$lost" = 0 ] || step_fail check_followed "the starter's checkout at $(printf '%s' "$head" | cut -c1-12) lacks $lost of the branch $ref's commits"
+    step_ok check_followed "the line took kempt update, kempt still follows the starter as its base with no subaud layer, and its checkout ($(printf '%s' "$head" | cut -c1-12)) is origin/main with the branch $ref's commits on it"
+    return 0
+  fi
   if [ -z "$head" ] || [ "$head" != "$want" ]; then
     step_fail check_followed "the starter's checkout is at ${head:-nothing}, not origin/main's head ${want:-unknown}"
   fi
@@ -992,10 +1553,18 @@ check_updated() {
   moved=""
   bad=""
   while IFS="$(printf '\t')" read -r t v latest; do
-    now="$(installed_version "$t")" || {
-      bad="$bad${bad:+; }$now"
-      continue
-    }
+    # A tool of the pull request's build: the version the line left, before
+    # put_build replaced it.
+    left="$(build_line_left "$t")"
+    if [ -n "$left" ]; then
+      now="$(printf '%s\n' "$left" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+      [ -n "$now" ] || now="$left"
+    else
+      now="$(installed_version "$t")" || {
+        bad="$bad${bad:+; }$now"
+        continue
+      }
+    fi
     if [ "$now" = "$v" ]; then
       bad="$bad${bad:+; }$t is still at $v, the release it was installed at (latest is $latest)"
     elif [ "$now" = "$latest" ]; then
