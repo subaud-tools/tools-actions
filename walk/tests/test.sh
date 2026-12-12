@@ -712,6 +712,89 @@ put after-line &&
   ok "a launchd service running a replaced tool is restarted with the build" || fail "launchd (rc=$?): $(cat "$W/out")"
 kill "$(cat "$W/alpha.pid")" 2>/dev/null
 
+echo "put_build: the page server"
+# Real binaries, so the page's process runs a file whose inode put_build can
+# check. The page server's entry is serve.json with its pid. The release's
+# server: the sleeper, its entry written for it. The build's binary prints its
+# version; serve writes its entry and stays; serve --stop logs, then stops
+# the entry's process and removes the entry, unless the build is made with
+# STOPS=0 (a stop that doesn't stop it).
+printf '%s\n' '#include <stdio.h>' '#include <stdlib.h>' '#include <string.h>' '#include <signal.h>' '#include <unistd.h>' \
+  'int main(int c, char **v) {' \
+  '  char e[4096], l[4096]; snprintf(e, sizeof e, "%s/.local/state/alpha/live/serve.json", getenv("HOME"));' \
+  '  snprintf(l, sizeof l, "%s/serve.log", getenv("HOME"));' \
+  '  if (c > 1 && !strcmp(v[1], "version")) { puts("alpha 1.2.0 (abc1234, 2026-12-11)"); return 0; }' \
+  '  if (c > 2 && !strcmp(v[2], "--stop")) { FILE *f = fopen(l, "a"); fputs("serve --stop\n", f); fclose(f);' \
+  '    if (!STOPS) return 1; int p = 0; f = fopen(e, "r"); if (f) { fscanf(f, "{\"pid\": %d", &p); fclose(f); }' \
+  '    if (p) kill(p, SIGTERM); unlink(e); return 0; }' \
+  '  if (c > 1 && !strcmp(v[1], "serve")) { FILE *f = fopen(e, "w"); fprintf(f, "{\"pid\": %d}\n", getpid()); fclose(f); sleep(60); }' \
+  '  return 0; }' >"$W/cc/server.c"
+# served_build [stops]: the build's tarball holds the real server binary.
+served_build() {
+  build
+  cc -DSTOPS="${1:-1}" -o "$W/pack/alpha" "$W/cc/server.c" && tar -C "$W/pack" -czf "$W/build/alpha_$PLAT.tar.gz" alpha && rm "$W/pack/alpha"
+  mkdir -p "$W/home/.local/state/alpha/live"
+}
+# release_serving [binary]: the release's page server, from ~/.local/bin/alpha
+# or binary, its entry naming it.
+release_serving() {
+  bin="${1:-$W/home/.local/bin/alpha}"
+  cp "$W/cc/sleeper" "$bin"
+  "$bin" 60 &
+  echo $! >"$W/alpha.pid"
+  printf '{"pid": %s}\n' "$(cat "$W/alpha.pid")" >"$W/home/.local/state/alpha/live/serve.json"
+  sleep 0.5
+}
+stop_servers() {
+  kill "$(cat "$W/alpha.pid")" "$(sed -n 's/.*"pid": \([0-9]*\).*/\1/p' "$W/home/.local/state/alpha/live/serve.json" 2>/dev/null)" 2>/dev/null
+  true
+}
+plist_for_alpha() {
+  mkdir -p "$W/home/Library/LaunchAgents"
+  printf '<string>exec "$HOME/.local/bin/alpha" serve --foreground</string>\n' >"$W/home/Library/LaunchAgents/tools.alpha.serve.plist"
+}
+
+served_build
+release_serving
+plist_for_alpha
+# kickstart -k: the service's process (the release's server) stops, and
+# launchd starts the binary now in place, which serves the page.
+tool launchctl 'echo "$*" >>"$HOME/launchctl.log"; kill "$(cat "'"$W"'/alpha.pid")"; "$HOME/.local/bin/alpha" serve >/dev/null 2>&1 </dev/null &'
+put after-line
+rc=$?
+spid="$(sed -n 's/.*"pid": \([0-9]*\).*/\1/p' "$W/home/.local/state/alpha/live/serve.json")"
+[ "$rc" = 0 ] && grep -qF "restarted the service that runs the page server, so the build serves it: launchd's tools.alpha.serve" "$W/out" &&
+  grep -qF 'the page server of alpha runs the build' "$W/out" &&
+  [ ! -e "$W/home/serve.log" ] && [ "$(grep -c kickstart "$W/home/launchctl.log")" = 1 ] &&
+  [ -n "$spid" ] && [ "$spid" != "$(cat "$W/alpha.pid")" ] && kill -0 "$spid" &&
+  ok "a page server a launchd service runs is restarted by the service, with no serve --stop, and its process runs the build" ||
+  fail "service page (rc=$rc): $(cat "$W/out"; cat "$W/home/serve.log" 2>/dev/null)"
+stop_servers
+
+served_build
+release_serving
+put after-line
+rc=$?
+[ "$rc" = 0 ] && grep -qx 'serve --stop' "$W/home/serve.log" &&
+  grep -qF 'stopped the page server the line started for alpha, so the build serves it' "$W/out" &&
+  ! kill -0 "$(cat "$W/alpha.pid")" 2>/dev/null && [ ! -e "$W/home/.local/state/alpha/live/serve.json" ] &&
+  ok "a page server no service runs is stopped with serve --stop" || fail "plain page (rc=$rc): $(cat "$W/out")"
+stop_servers
+
+# The release's server outside ~/.local/bin (so nothing else names it), a
+# service whose restart leaves it, and a serve --stop that doesn't stop it.
+served_build 0
+mkdir -p "$W/rel"
+release_serving "$W/rel/alpha"
+plist_for_alpha
+tool launchctl 'echo "$*" >>"$HOME/launchctl.log"'
+WALK_SERVE_WAIT=2 put after-line
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED put_build: alpha's page server doesn't run the build at $W/home/.local/bin/alpha after 2s: pid $(cat "$W/alpha.pid") runs " "$W/out" &&
+  grep -qF "rel/alpha" "$W/out" &&
+  ok "a page server still on the release fails the step, naming the tool and the binary it runs" || fail "release page (rc=$rc): $(cat "$W/out")"
+stop_servers
+
 # The person's session: a fake cast (the build's) that lists the session and
 # logs cast new and cast window; tmux logs kill-server; claude is on PATH.
 build

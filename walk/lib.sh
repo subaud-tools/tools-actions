@@ -76,6 +76,9 @@ WALK_SIZE="120x32"
 WALK_IDLE=5
 # How long a page server gets to write its entry.
 WALK_PAGE_WAIT="${WALK_PAGE_WAIT:-30}"
+# How long put_build gives a replaced tool's page server to run the build
+# (a service's takeover gets a third of it, at least a second).
+WALK_SERVE_WAIT="${WALK_SERVE_WAIT:-30}"
 # The starter and kempt's installer, for the people already on kempt; kempt's
 # checkout of its base; and the own-setup person's repo and their own edit.
 WALK_STARTER="${WALK_STARTER:-https://github.com/subaud-tools/starter.git}"
@@ -568,6 +571,12 @@ released_version() {
 # tarball fails the step. Each tool's `version` must carry the caller's
 # commit (WALK_BUILD_COMMIT) and a version the access service lists as a
 # release; before and after go in build.tsv (tool, when, before, after).
+# A replaced tool's page server: one a launchd or systemd service the line
+# installed runs is restarted by restarting that service, not with serve
+# --stop (cast's login service waits on a serve cast window started and takes
+# over when it goes, so serve --stop's own check finds a server still there);
+# one with no service is stopped with serve --stop. Then each such page's
+# process (its live serve.json pid) must run the build (pages_on_build).
 # After the line, every process the line left running a replaced binary is
 # restarted with the build (restart_replaced), or the step fails naming it.
 # On a Mac, go build signs a binary ad hoc, and one that isn't quarantined
@@ -614,6 +623,10 @@ put_build() {
   state="$(walk_state_dir)"
   said_line=""
   stopped=""
+  served=""
+  service_served=""
+  by_service=""
+  svc_restarted=""
   for t in $tools; do
     tarball="$WALK_BUILD/${t}_$plat.tar.gz"
     before="$(bin_version "$WALK_BIN/$t")" || before="one that doesn't run ($before)"
@@ -654,26 +667,147 @@ put_build() {
     why="$(released_version "$t" "$after")" || step_fail put_build "$why"
     printf '%s\t%s\t%s\t%s\n' "$t" "$when" "$before" "$after" >>"$WALK_EVIDENCE/build.tsv"
     if [ -f "$state/$t/live/serve.json" ]; then
-      so="$WALK_EVIDENCE/.build-serve"
-      rc=0
-      walk_run "$so" "$WALK_BIN/$t" serve --stop || rc=$?
-      [ "$rc" = 0 ] || step_fail put_build "$t serve --stop, to stop the page server the line started, $(said "$rc" "$so")"
-      rm -f "$so"
-      stopped="$stopped${stopped:+, }$t"
+      served="$served $t"
+      svcs="$(tool_services "$t")"
+      if [ -n "$svcs" ]; then
+        # The service restarted runs the build; a serve it doesn't run (one
+        # cast window started, which cast's login service waits on) is
+        # stopped, and the service takes the page over, so serve --stop's
+        # own check (the entry gone) can't be met: the page's process is.
+        while read -r kind name; do
+          why="$(restart_service "$t" "$kind" "$name")" || step_fail put_build "$why"
+          svc_restarted="$svc_restarted $name"
+          by_service="$by_service${by_service:+, }$kind's $name"
+        done <<EOF
+$svcs
+EOF
+        if ! serving_build "$t" "$((WALK_SERVE_WAIT / 3 + 1))" >/dev/null; then
+          spid="$(serve_pid "$t")"
+          if [ -n "$spid" ] && kill -0 "$spid" 2>/dev/null; then
+            walk_run "$WALK_EVIDENCE/.build-serve-$t" "$WALK_BIN/$t" serve --stop || true
+            stopped="$stopped${stopped:+, }$t (pid $spid, outside its service)"
+          fi
+        fi
+        service_served="$service_served $t"
+      else
+        so="$WALK_EVIDENCE/.build-serve"
+        rc=0
+        walk_run "$so" "$WALK_BIN/$t" serve --stop || rc=$?
+        [ "$rc" = 0 ] || step_fail put_build "$t serve --stop, to stop the page server the line started, $(said "$rc" "$so")"
+        rm -f "$so"
+        stopped="$stopped${stopped:+, }$t"
+      fi
     fi
     said_line="$said_line${said_line:+; }$t: $before -> $after$cleared"
   done
+  [ -z "$by_service" ] || said_line="$said_line; restarted the service that runs the page server, so the build serves it: $by_service"
   [ -z "$stopped" ] || said_line="$said_line; stopped the page server the line started for $stopped, so the build serves it"
   if [ "$when" = before-line ]; then
     rm -f "$old"
+    why="$(pages_on_build "$served" "$service_served")" || step_fail put_build "$why"
     step_ok put_build "kempt's build is in place before the line: $said_line"
     return 0
   fi
   restarted="$(restart_replaced "$tools" "$old")" || step_fail put_build "$restarted"
   rm -f "$old"
   [ -z "$restarted" ] || said_line="$said_line; $restarted"
+  why="$(pages_on_build "$served" "$service_served")" || step_fail put_build "$why"
+  rm -f "$WALK_EVIDENCE"/.build-serve-*
+  [ -z "$served" ] || said_line="$said_line; the page server of$served runs the build"
   [ -z "${kempt_line_ran:-}" ] || said_line="$said_line; the line ran kempt's build for: $kempt_line_ran"
   step_ok put_build "the build replaced what the line installed: $said_line"
+}
+
+# tool_services <tool>: each launchd or systemd user service the line
+# installed whose program is the tool in ~/.local/bin, one a line: "launchd
+# <label>" or "systemd <unit>" (only an active unit).
+tool_services() {
+  if [ -d "$HOME/Library/LaunchAgents" ] && command -v launchctl >/dev/null 2>&1; then
+    for plist in "$HOME/Library/LaunchAgents"/*.plist; do
+      [ -f "$plist" ] || continue
+      grep -qE "\.local/bin/$1([^A-Za-z0-9_.-]|\$)" "$plist" || continue
+      printf 'launchd %s\n' "$(basename "$plist" .plist)"
+    done
+  fi
+  if [ -d "$HOME/.config/systemd/user" ] && command -v systemctl >/dev/null 2>&1; then
+    for unit in "$HOME/.config/systemd/user"/*.service; do
+      [ -f "$unit" ] || continue
+      grep -qE "\.local/bin/$1([^A-Za-z0-9_.-]|\$)" "$unit" || continue
+      systemctl --user is-active --quiet "${unit##*/}" 2>/dev/null || continue
+      printf 'systemd %s\n' "${unit##*/}"
+    done
+  fi
+}
+
+# restart_service <tool> <launchd|systemd> <name>: restarts the service, so it
+# runs the binary now in place; prints why not, and returns 1.
+restart_service() {
+  if [ "$2" = launchd ]; then
+    launchctl kickstart -k "gui/$(id -u)/$3" >/dev/null 2>&1 && return 0
+  else
+    systemctl --user restart "$3" >/dev/null 2>&1 && return 0
+  fi
+  printf 'could not restart the %s service %s, which runs the release of %s' "$2" "$3" "$1"
+  return 1
+}
+
+# serve_pid <tool>: the pid in the tool's live serve.json; nothing when there
+# is none.
+serve_pid() {
+  sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$(walk_state_dir)/$1/live/serve.json" 2>/dev/null | head -n 1
+}
+
+# exe_path <pid>: the path of the binary the process runs.
+exe_path() {
+  if [ -e "/proc/$1/exe" ]; then
+    readlink "/proc/$1/exe" 2>/dev/null
+    return 0
+  fi
+  lsof -a -p "$1" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
+}
+
+# serving_build <tool> <seconds> [needed]: waits up to seconds for the
+# process in the tool's live serve.json to run the build at $WALK_BIN/<tool>
+# (its inode). With needed, a page nobody serves waits too; without it, no
+# page server is as good (nothing serves the release). Prints what serves it
+# when it isn't the build, and returns 1.
+serving_build() {
+  want="$(file_inode "$WALK_BIN/$1")"
+  n=0
+  while :; do
+    pid="$(serve_pid "$1")"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      runs_inode "$pid" "$want" && return 0
+      seen="pid $pid runs $(exe_path "$pid" || true)"
+    elif [ -z "${3:-}" ]; then
+      return 0
+    else
+      seen="no page server is running"
+    fi
+    n=$((n + 1))
+    if [ "$n" -gt "$2" ]; then
+      printf '%s' "$seen"
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+# pages_on_build <tools> <service-run tools>: the page of each tool put_build
+# found served runs the build within WALK_SERVE_WAIT (a service-run one must
+# be served again), or this prints which doesn't, and returns 1.
+pages_on_build() {
+  for t in $1; do
+    needed=""
+    case " $2 " in *" $t "*) needed=1 ;; esac
+    seen="$(serving_build "$t" "$WALK_SERVE_WAIT" ${needed:+"$needed"})" || {
+      printf "%s's page server doesn't run the build at %s after %ss: %s" "$t" "$WALK_BIN/$t" "$WALK_SERVE_WAIT" "$seen"
+      if [ -s "$WALK_EVIDENCE/.build-serve-$t" ]; then
+        printf ' (its serve --stop said: %s)' "$(last_line "$WALK_EVIDENCE/.build-serve-$t")"
+      fi
+      return 1
+    }
+  done
 }
 
 # restart_replaced <tools> <old-procs>: every process the line left running a
@@ -687,30 +821,15 @@ put_build() {
 restart_replaced() {
   done_what=""
   for t in $1; do
-    if [ -d "$HOME/Library/LaunchAgents" ] && command -v launchctl >/dev/null 2>&1; then
-      for plist in "$HOME/Library/LaunchAgents"/*.plist; do
-        [ -f "$plist" ] || continue
-        grep -qE "\.local/bin/$t([^A-Za-z0-9_.-]|\$)" "$plist" || continue
-        label="$(basename "$plist" .plist)"
-        launchctl kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || {
-          printf 'could not restart the launchd service %s, which runs the release of %s' "$label" "$t"
-          return 1
-        }
-        done_what="$done_what${done_what:+, }launchd's $label"
-      done
-    fi
-    if [ -d "$HOME/.config/systemd/user" ] && command -v systemctl >/dev/null 2>&1; then
-      for unit in "$HOME/.config/systemd/user"/*.service; do
-        [ -f "$unit" ] || continue
-        grep -qE "\.local/bin/$t([^A-Za-z0-9_.-]|\$)" "$unit" || continue
-        systemctl --user is-active --quiet "${unit##*/}" 2>/dev/null || continue
-        systemctl --user restart "${unit##*/}" >/dev/null 2>&1 || {
-          printf 'could not restart the systemd service %s, which runs the release of %s' "${unit##*/}" "$t"
-          return 1
-        }
-        done_what="$done_what${done_what:+, }systemd's ${unit##*/}"
-      done
-    fi
+    svcs="$(tool_services "$t")"
+    [ -n "$svcs" ] || continue
+    while read -r kind name; do
+      case " ${svc_restarted:-} " in *" $name "*) continue ;; esac
+      restart_service "$t" "$kind" "$name" || return 1
+      done_what="$done_what${done_what:+, }$kind's $name"
+    done <<EOF
+$svcs
+EOF
   done
   left="$(release_left "$2" 3)"
   reopen=0
