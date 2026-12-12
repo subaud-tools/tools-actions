@@ -319,6 +319,37 @@ rc=$?
 [ "$rc" = 1 ] && grep -q "^==> FAILED check_followed: the starter's checkout is at .*, not origin/main's head" "$W/out" &&
   ok "a checkout behind origin/main fails" || fail "behind (rc=$rc): $(cat "$W/out")"
 
+echo "follow_starter_ref: git"
+# A machine with no git (the WSL stand-in's container): every command but
+# git, apt-get and sudo, which are fakes. sudo -n runs its command; apt-get
+# logs, and its install puts a fake git in place.
+fresh
+mkdir -p "$W/nogit"
+for f in /bin/* /usr/bin/*; do
+  case "${f##*/}" in git | apt-get | sudo) continue ;; esac
+  [ -e "$W/nogit/${f##*/}" ] || ln -s "$f" "$W/nogit/${f##*/}"
+done
+tool sudo '[ "$1" = -n ] && shift; "$@"'
+tool apt-get 'echo "apt-get $*" >>"$HOME/apt.log"; case " $* " in *" install "*) printf "#!/bin/sh\necho git\n" >"$HOME/.local/bin/git"; chmod +x "$HOME/.local/bin/git";; esac'
+nogit() { env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME HOME="$W/home" WALK_EVIDENCE="$W/ev" PATH="$W/home/.local/bin:$W/nogit" "$W/nogit/sh" "$W/person.sh" "$@" >"$W/out" 2>&1; }
+nogit git_installed
+rc=$?
+if [ "$(id -u)" = 0 ]; then as=""; else as="sudo -n "; fi
+[ "$rc" = 0 ] && grep -qx 'apt-get update -qq' "$W/home/apt.log" && grep -qx 'apt-get install -y -qq git' "$W/home/apt.log" &&
+  grep -qF "git isn't installed (stock WSL Ubuntu ships it): installing it as setup.sh does" "$W/out" &&
+  grep -qxF "\$ ${as}apt-get update && ${as}apt-get install -y git" "$W/out" &&
+  ok "with no git, git is installed with apt-get as setup.sh installs it, with a line saying so" || fail "no git (rc=$rc): $(cat "$W/out")"
+: >"$W/home/apt.log"
+nogit git_installed
+[ ! -s "$W/home/apt.log" ] && ok "with git there, nothing is installed" || fail "git there: $(cat "$W/home/apt.log")"
+rm "$W/home/.local/bin/git"
+tool apt-get 'exit 100'
+nogit git_installed
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED follow_starter_ref: apt-get update, to install git, failed (above)" "$W/out" &&
+  ok "git that can't be installed fails follow_starter_ref, saying why" || fail "apt fails (rc=$rc): $(cat "$W/out")"
+rm -rf "$W/nogit"
+
 echo "follow_starter_ref"
 # The fake starter gets a branch with one commit; main then moves on.
 branch() {

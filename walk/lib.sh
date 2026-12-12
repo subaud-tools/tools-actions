@@ -934,6 +934,23 @@ build_line_left() {
   awk -F'\t' -v t="$1" '$1 == t && $2 == "after-line" { print $3 }' "$WALK_EVIDENCE/build.tsv"
 }
 
+# git_installed: git is on PATH before the walk runs kempt init or git
+# itself. Stock WSL Ubuntu ships git, but the WSL stand-in's container
+# doesn't, so it is installed as setup.sh installs it on Linux (apt-get, with
+# sudo -n when not root), with a line saying so; one that can't be fails
+# follow_starter_ref.
+git_installed() {
+  command -v git >/dev/null 2>&1 && return 0
+  command -v apt-get >/dev/null 2>&1 || step_fail follow_starter_ref "git isn't installed, and there is no apt-get to install it with"
+  sudo=""
+  [ "$(id -u)" = 0 ] || sudo="sudo -n "
+  printf "git isn't installed (stock WSL Ubuntu ships it): installing it as setup.sh does\n"
+  printf '$ %sapt-get update && %sapt-get install -y git\n' "$sudo" "$sudo"
+  $sudo apt-get update -qq || step_fail follow_starter_ref "apt-get update, to install git, failed (above)"
+  $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git || step_fail follow_starter_ref "could not install git with apt-get (above)"
+  command -v git >/dev/null 2>&1 || step_fail follow_starter_ref "apt-get installed git, but it isn't on PATH"
+}
+
 # follow_starter_ref: kempt follows the starter's branch $WALK_STARTER_REF
 # when the line runs, as follow_starter puts it at its previous release: its
 # checkout (still on main) is reset to the branch's head, and the line's
@@ -946,6 +963,7 @@ build_line_left() {
 # from main: the step fails for them.
 follow_starter_ref() {
   ref="$WALK_STARTER_REF"
+  git_installed
   base="$(kempt_state_field repo_url)"
   if [ -z "$base" ]; then
     walk_login_env
