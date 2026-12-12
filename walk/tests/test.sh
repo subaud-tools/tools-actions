@@ -681,10 +681,14 @@ else
 fi
 
 echo "put_build: what the line left running"
-# A process of the release the line left running: sleep, through a link
-# named for the tool in the person's ~/.local/bin, started before put_build.
+# A process of the release the line left running: a small binary that
+# sleeps, named for the tool in the person's ~/.local/bin, started before
+# put_build. (Not a link to sleep: a multi-call coreutils reads its name.)
+mkdir -p "$W/cc"
+printf '#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 1 && !strcmp(v[1], "version")) { puts("alpha 1.2.0 (fed9876, 2026-12-10)"); return 0; } sleep(60); return 0; }\n' >"$W/cc/sleeper.c"
+cc -o "$W/cc/sleeper" "$W/cc/sleeper.c" || echo "  (no cc: the tests below that need a real binary fail)"
 release_proc() {
-  ln -sf "$(command -v sleep)" "$W/home/.local/bin/alpha"
+  cp "$W/cc/sleeper" "$W/home/.local/bin/alpha"
   "$W/home/.local/bin/alpha" 60 &
   echo $! >"$W/alpha.pid"
   sleep 0.5
