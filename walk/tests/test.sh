@@ -142,15 +142,35 @@ echo "check_session"
 session() {
   tool cast 'echo "{\"workspaces\":[\"subaud-start\"],\"sessions\":[{\"name\":\"subaud-start/start\",\"socket\":\"cast-subaud-start\"}]}"'
   tool tmux 'case "$3" in list-panes) echo 100;; *) printf "%s\n" "$PANE";; esac'
-  tool ps 'printf "%s\n" "$PROCS"'
+  tool ps 'if [ "$1" = -o ] && [ "$3" = -p ]; then printf "%s\n" "$PROCS" | awk -v p="$4" '"'"'$1 == p { $1 = ""; $2 = ""; sub(/^ +/, ""); print }'"'"'; else printf "%s\n" "$PROCS"; fi'
 }
 typed='runner@host:~/subaud-start$ '"'"'/home/runner/.local/bin/claude'"'"' '"'"'Get me started with subaud.'"'"
 
 fresh
 session
 PANE="$typed" PROCS="$(printf '1 0 init\n100 1 -bash\n101 100 /home/runner/.local/bin/claude Get me started with subaud.')" \
-  run check_session && grep -q '^==> ok check_session: cast lists subaud-start/start, its pane shows .* typed, and claude runs under it (pid 101)' "$W/out" &&
-  ok "the typed line with claude running under the pane is one ok line" || fail "session ok: $(cat "$W/out")"
+  run check_session && grep -q '^==> ok check_session: cast lists subaud-start/start, and the arguments of its claude process (pid 101) carry "Get me started with subaud."' "$W/out" &&
+  ok "the agent's arguments carrying the line is one ok line" || fail "session ok: $(cat "$W/out")"
+
+fresh
+session
+PANE='Welcome to Claude Code  Choose the text style' PROCS="$(printf '1 0 init\n100 1 -bash\n101 100 /home/runner/.local/bin/claude Get me started with subaud.')" \
+  run check_session && grep -q '^==> ok check_session: .*arguments of its claude process (pid 101) carry' "$W/out" &&
+  ok "a pane holding only the agent's first screen passes on the process's arguments" || fail "first screen: $(cat "$W/out")"
+
+fresh
+session
+PANE="$typed" PROCS="$(printf '1 0 init\n100 1 -bash\n101 100 /home/runner/.local/bin/claude --resume')" run check_session
+rc=$?
+[ "$rc" = 1 ] && grep -q "^==> FAILED check_session: .*arguments don't carry" "$W/out" &&
+  ok "an agent whose arguments lack the line stops the walk, whatever the pane shows" || fail "args lack (rc=$rc): $(cat "$W/out")"
+
+fresh
+session
+tool ps 'case "$*" in *" -p "*) exit 1;; *) printf "%s\n" "$PROCS";; esac'
+PANE="$typed" PROCS="$(printf '1 0 init\n100 1 -bash\n101 100 /home/runner/.local/bin/claude')" \
+  run check_session && grep -q '^==> ok check_session: .*its pane shows .* typed (the process.s arguments couldn.t be read) and claude runs under it (pid 101)' "$W/out" &&
+  ok "unreadable arguments fall back to the pane, and the line says so" || fail "fallback: $(cat "$W/out")"
 
 fresh
 session
@@ -169,10 +189,11 @@ rc=$?
 
 fresh
 session
-PANE='$ ' PROCS='100 1 -bash' run check_session
+tool ps 'case "$*" in *" -p "*) exit 1;; *) printf "%s\n" "$PROCS";; esac'
+PANE='$ ' PROCS="$(printf '100 1 -bash\n101 100 /bin/claude')" run check_session
 rc=$?
-[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: cast lists subaud-start/start, but its pane shows no' "$W/out" &&
-  ok "a session without the first prompt stops the walk" || fail "no prompt (rc=$rc): $(cat "$W/out")"
+[ "$rc" = 1 ] && grep -q '^==> FAILED check_session: cast lists subaud-start/start and claude runs under it (pid 101), but its arguments can.t be read and its pane shows no' "$W/out" &&
+  ok "an agent without the line in its arguments or pane stops the walk" || fail "no prompt (rc=$rc): $(cat "$W/out")"
 
 echo "run_setup_line"
 fresh

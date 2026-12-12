@@ -452,10 +452,8 @@ console.log(s.socket || "");
   printf '$ tmux %s %s capture-pane -p -t %s\n' "$sock_flag" "$socket" "$WALK_SESSION"
   tmux "$sock_flag" "$socket" capture-pane -p -J -S - -t "=$WALK_SESSION:" >"$pane" 2>&1 || true
   cat "$pane"
-  grep -qF "$WALK_PROMPT" "$pane" ||
-    step_fail check_session "cast lists $WALK_SESSION, but its pane shows no \"$WALK_PROMPT\" typed"
-  # The typed line isn't enough: the agent must be running under one of the
-  # session's panes. It gets $WALK_AGENT_WAIT seconds to start.
+  # The agent must be running under one of the session's panes. It gets
+  # $WALK_AGENT_WAIT seconds to start.
   procs="$WALK_EVIDENCE/processes.txt"
   n=0
   agent=""
@@ -466,11 +464,36 @@ console.log(s.socket || "");
     [ -z "$agent" ] || break
     n=$((n + 1))
     [ "$n" -le "$WALK_AGENT_WAIT" ] ||
-      step_fail check_session "cast lists $WALK_SESSION and its pane shows \"$WALK_PROMPT\" typed, but no $WALK_AGENT runs under its panes (${panes:-no panes}) after ${WALK_AGENT_WAIT}s"
+      step_fail check_session "cast lists $WALK_SESSION, but no $WALK_AGENT runs under its panes (${panes:-no panes}) after ${WALK_AGENT_WAIT}s"
     sleep 1
   done
+  agent_pid="$(printf '%s' "$agent" | awk '{print $1}')"
+  # The words are read from the agent's own arguments (as cast starts it): the
+  # agent's full-screen first screen clears the pane, taking the typed line
+  # with it. The pane is read only when the arguments can't be.
+  args="$(process_args "$agent_pid")" || args=""
+  if [ -n "$args" ]; then
+    printf '%s\n' "$args" | grep -qF "$WALK_PROMPT" ||
+      step_fail check_session "cast lists $WALK_SESSION and $WALK_AGENT runs under it (pid $agent_pid), but its arguments don't carry \"$WALK_PROMPT\""
+    how="the arguments of its $WALK_AGENT process (pid $agent_pid) carry \"$WALK_PROMPT\""
+  else
+    grep -qF "$WALK_PROMPT" "$pane" ||
+      step_fail check_session "cast lists $WALK_SESSION and $WALK_AGENT runs under it (pid $agent_pid), but its arguments can't be read and its pane shows no \"$WALK_PROMPT\" typed"
+    how="its pane shows \"$WALK_PROMPT\" typed (the process's arguments couldn't be read) and $WALK_AGENT runs under it (pid $agent_pid)"
+  fi
   printf '%s\n' "$agent" >"$WALK_EVIDENCE/agent-process.txt"
-  step_ok check_session "cast lists $WALK_SESSION, its pane shows \"$WALK_PROMPT\" typed, and $WALK_AGENT runs under it (pid $(printf '%s' "$agent" | awk '{print $1}'))"
+  step_ok check_session "cast lists $WALK_SESSION, and $how"
+}
+
+# process_args <pid>: the process's argument list, from ps (macOS and Linux),
+# else /proc where there is no ps; nothing, and status 1, when neither reads.
+process_args() {
+  out="$(ps -o args= -p "$1" 2>/dev/null)" || out=""
+  if [ -z "$out" ] && [ -r "/proc/$1/cmdline" ]; then
+    out="$(tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null)" || out=""
+  fi
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
 }
 
 # session_diag: why cast lists no session, kept in session-diag.txt: tmux's
