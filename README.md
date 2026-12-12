@@ -18,6 +18,9 @@ release:
   and `<tool>/vX.Y.Z` tag models.
 - [`go-release`](go-release/README.md): builds, signs, notarizes, stamps,
   packages and publishes a Go tool to its GitHub release and download page.
+- [`setup-release`](setup-release/README.md): publishes a release with no
+  program (a built setup bundle, its checksum, receipt and signature, and
+  `latest`) to a download page, with go-release's own publish scripts.
 - [`go-ci`](go-ci/README.md): the family Go gate (gofmt, vet, golangci-lint,
   race tests, cross-build), and `go-ci/local.sh` to run it locally.
 - [`skill-check`](skill-check/README.md): fails on any tracked `SKILL.md` pi

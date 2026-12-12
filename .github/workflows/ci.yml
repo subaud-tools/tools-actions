@@ -231,6 +231,11 @@ jobs:
       - name: go-release tests
         shell: bash
         run: bash go-release/tests/test.sh
+      # setup-release runs go-release's publish-dl.sh as it is, so its tests
+      # ride in this job: a change to go-release's scripts runs them too.
+      - name: setup-release tests
+        shell: bash
+        run: bash setup-release/tests/test.sh
 
   go-ci:
     runs-on: ubuntu-26.04
