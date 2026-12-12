@@ -848,10 +848,11 @@ put after-line &&
 
 echo "kempt_watch: which kempt the line's kempt commands ran"
 # A real binary for kempt's build (a fake script runs as sh, not as kempt):
-# version prints its line; anything else takes a second.
+# version prints its line (after a second with SLOW set, so the watcher sees
+# it); anything else takes a second.
 if command -v cc >/dev/null 2>&1; then
   mkdir -p "$W/cc"
-  printf '#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 1 && !strcmp(v[1], "version")) { puts(LINE); return 0; } sleep(1); return 0; }\n' >"$W/cc/k.c"
+  printf '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 1 && !strcmp(v[1], "version")) { if (getenv("SLOW")) sleep(1); puts(LINE); return 0; } sleep(1); return 0; }\n' >"$W/cc/k.c"
   cc -DLINE='"kempt 0.128.0 (abc1234, 2026-12-11)"' -o "$W/cc/kempt" "$W/cc/k.c"
   cc -DLINE='"kempt 0.128.0 (fed9876, 2026-12-10)"' -o "$W/cc/kempt-release" "$W/cc/k.c"
   kbuild() {
@@ -890,6 +891,23 @@ if command -v cc >/dev/null 2>&1; then
   [ "$rc" = 1 ] && grep -qF "==> FAILED put_build: the line ran kempt's release, not its build, for: $W/home/.local/bin/kempt apply -yes" "$W/out" &&
     grep -qF "$(printf 'kempt\tline-ran\t%s/home/.local/bin/kempt init -yes\tbuild' "$W")" "$W/ev/build.tsv" &&
     ok "a kempt command the line ran after kempt's release was put back fails the step, naming it" || fail "release ran (rc=$rc): $(cat "$W/out")"
+
+  # A probe (kempt version, as a session's status call runs it) started after
+  # the line's apply put the release back runs the release: recorded, not
+  # judged.
+  kbuild
+  printf '%s\n' '"$HOME/.local/bin/kempt" init -yes' \
+    'cp "'"$W"'/cc/kempt-release" "$HOME/.local/bin/kempt.new" && mv -f "$HOME/.local/bin/kempt.new" "$HOME/.local/bin/kempt"' \
+    'SLOW=1 "$HOME/.local/bin/kempt" version' >"$W/site/line.sh"
+  WALK_BUILD="$W/build" WALK_PLATFORM="$PLAT" WALK_BUILD_COMMIT="$COMMIT" WALK_KEMPT_ASIDE="$W/aside" \
+    WALK_SETUP_URL="file://$W/site/missing.sh" WALK_SETUP_FILE="$W/site/line.sh" run run_setup_line
+  rc=$?
+  [ "$rc" = 0 ] && grep -qF "==> ok put_build: the build replaced what the line installed" "$W/out" &&
+    grep -qF "$(printf 'kempt\tprobe\t%s/home/.local/bin/kempt version\trelease' "$W")" "$W/ev/build.tsv" &&
+    grep -qF "the line ran kempt's build for: $W/home/.local/bin/kempt init -yes" "$W/out" &&
+    ! grep -qF "line-ran	$W/home/.local/bin/kempt version" "$W/ev/build.tsv" &&
+    ok "a kempt version probe running the release after the line's apply is recorded as a probe and doesn't fail the step" ||
+    fail "probe (rc=$rc): $(cat "$W/out"; cat "$W/ev/build.tsv")"
 else
   echo "  SKIP kempt_watch (no cc to build a real binary)"
 fi
