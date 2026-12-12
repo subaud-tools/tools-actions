@@ -939,29 +939,51 @@ install_previous() {
     [ "$now" = "$v" ] || step_fail install_previous "$t reports $now after kempt apply, not the release it was pinned to, $v"
     held="$held${held:+, }$t $v (latest $latest)"
   done <"$WALK_EVIDENCE/previous.tsv"
+  record_latest
   step_ok install_previous "kempt follows the starter with every core tool at an earlier release: $held"
 }
 
+# record_latest: each core tool's latest, read again just before the setup
+# line runs, put in previous.tsv's third column. The line installs whatever is
+# latest while it runs, and a release can land after that: check_updated
+# compares with this, not with a latest read after the line.
+record_latest() {
+  walk_api_open || step_fail install_previous "no token at $(walk_token_file) to ask the access service with"
+  : >"$WALK_EVIDENCE/previous.tsv.new"
+  while IFS="$(printf '\t')" read -r t v _; do
+    latest="$(tool_latest "$t")" || step_fail install_previous "$latest"
+    printf '%s\t%s\t%s\n' "$t" "$v" "$latest" >>"$WALK_EVIDENCE/previous.tsv.new"
+  done <"$WALK_EVIDENCE/previous.tsv"
+  walk_api_close
+  mv "$WALK_EVIDENCE/previous.tsv.new" "$WALK_EVIDENCE/previous.tsv"
+}
+
 # check_updated: each core tool now reports a release other than the one
-# install_previous installed, and it is the release /dl/<tool>/latest names.
-# Every tool is checked; the step fails naming each that didn't move.
+# install_previous installed, and it is the latest release recorded in
+# previous.tsv just before the line ran, or a later release the access service
+# lists (one released while the line ran). Every tool is checked; the step
+# fails naming each that didn't move.
 check_updated() {
   [ -s "$WALK_EVIDENCE/previous.tsv" ] || step_fail check_updated "install_previous left no previous.tsv"
   walk_api_open || step_fail check_updated "no token at $(walk_token_file) to ask the access service with"
   moved=""
   bad=""
-  while IFS="$(printf '\t')" read -r t v _; do
-    latest="$(tool_latest "$t")" || step_fail check_updated "$latest"
+  while IFS="$(printf '\t')" read -r t v latest; do
     now="$(installed_version "$t")" || {
       bad="$bad${bad:+; }$now"
       continue
     }
     if [ "$now" = "$v" ]; then
       bad="$bad${bad:+; }$t is still at $v, the release it was installed at (latest is $latest)"
-    elif [ "$now" != "$latest" ]; then
-      bad="$bad${bad:+; }$t moved from $v to $now, not to its latest release $latest"
-    else
+    elif [ "$now" = "$latest" ]; then
       moved="$moved${moved:+, }$t $v -> $now"
+    else
+      listed="$(tool_versions "$t")" || step_fail check_updated "$listed"
+      if printf '%s\n' "$listed" | awk -v l="$latest" -v n="$now" '$0 == l { seen = 1; next } seen && $0 == n { ok = 1 } END { exit !ok }'; then
+        moved="$moved${moved:+, }$t $v -> $now (newer than $latest, the latest before the line ran)"
+      else
+        bad="$bad${bad:+; }$t moved from $v to $now, not to its latest release $latest"
+      fi
     fi
   done <"$WALK_EVIDENCE/previous.tsv"
   walk_api_close
