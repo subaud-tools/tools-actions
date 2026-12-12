@@ -516,27 +516,51 @@ kempt_watch_stop() {
   rm -f "$WALK_EVIDENCE/.kempt-procs"
 }
 
-# kempt_line_verdict: which kempt each of the line's kempt commands ran, from
-# kempt_watch, into build.tsv (kempt, line-ran, its arguments, build or
-# release). The step fails when the line ran kempt's release for any of them
-# (a kempt started after the line's apply put the release back, or kempt
-# update's self-update re-exec), or when none was seen.
+# kempt_setup_command <args>: the kempt command line (its binary and
+# arguments) is one the setup line runs to set the machine up: kempt init,
+# update, layer, adopt or apply (its first word after the binary that isn't a
+# flag). Anything else (kempt version, kempt doctor, a session's status
+# calls) is a read-only probe.
+kempt_setup_command() {
+  sub="$(printf '%s\n' "$1" | awk '{ for (i = 2; i <= NF; i++) if (substr($i, 1, 1) != "-") { print $i; exit } }')"
+  case "$sub" in init | update | layer | adopt | apply) return 0 ;; esac
+  return 1
+}
+
+# kempt_line_verdict: which kempt each kempt command seen under the line ran,
+# from kempt_watch, into build.tsv: the line's setup commands (kempt_setup_command)
+# as kempt, line-ran, its arguments, build or release; every other kempt
+# seen (a probe: kempt version, a session's status calls) as kempt, probe,
+# its arguments, build or release, for the evidence only, since a probe
+# started after the line's apply put kempt's release back runs the release
+# by design. The step fails when the line ran kempt's release for any setup
+# command (a kempt started after the line's apply put the release back, or
+# kempt update's self-update re-exec), or when no setup command was seen.
 kempt_line_verdict() {
   seen="$WALK_EVIDENCE/.kempt-seen"
-  [ -s "$seen" ] || step_fail put_build "no kempt command of the line was seen running, so whether the line ran kempt's build is unknown"
   ran_build=""
   ran_release=""
-  sort -u "$seen" | while IFS="$(printf '\t')" read -r _ w args; do
-    printf 'kempt\tline-ran\t%s\t%s\n' "$args" "$w"
-  done | sort -u >"$WALK_EVIDENCE/.kempt-ran"
+  : >"$WALK_EVIDENCE/.kempt-ran"
+  if [ -s "$seen" ]; then
+    sort -u "$seen" | while IFS="$(printf '\t')" read -r _ w args; do
+      if kempt_setup_command "$args"; then
+        printf 'kempt\tline-ran\t%s\t%s\n' "$args" "$w"
+      else
+        printf 'kempt\tprobe\t%s\t%s\n' "$args" "$w"
+      fi
+    done | sort -u >"$WALK_EVIDENCE/.kempt-ran"
+  fi
   cat "$WALK_EVIDENCE/.kempt-ran" >>"$WALK_EVIDENCE/build.tsv"
-  while IFS="$(printf '\t')" read -r _ _ args w; do
+  while IFS="$(printf '\t')" read -r _ kind args w; do
+    [ "$kind" = line-ran ] || continue
     case "$w" in
       build) ran_build="$ran_build${ran_build:+; }$args" ;;
       *) ran_release="$ran_release${ran_release:+; }$args" ;;
     esac
   done <"$WALK_EVIDENCE/.kempt-ran"
   rm -f "$seen" "$WALK_EVIDENCE/.kempt-ran"
+  [ -n "$ran_build$ran_release" ] ||
+    step_fail put_build "no kempt setup command of the line (init, update, layer, adopt, apply) was seen running, so whether the line ran kempt's build is unknown"
   [ -z "$ran_release" ] ||
     step_fail put_build "the line ran kempt's release, not its build, for: $ran_release (kempt put the release back during the line)"
   kempt_line_ran="$ran_build"
