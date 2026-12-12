@@ -405,6 +405,30 @@ WALK_STARTER_REF=feat run follow_starter_ref &&
   [ "$(git -C "$W/home/.config/kempt/repo" rev-parse HEAD)" = "$(git -C "$W/starter.git" rev-parse feat)" ] &&
   ok "with kempt's build in place, kempt's first init with the starter is the build's, not the installer's" || fail "ref with build: $(cat "$W/out")"
 
+echo "follow_starter"
+# The fake starter's main moves on to c3; its previous release is c2. The
+# fake kempt init does what kempt's does to a checkout it reuses (origin must
+# be the URL; fetch, then fast-forward to the upstream) and logs the
+# kempt.toml it applied.
+branch
+rm -rf "$W/home/.config/kempt/repo" "$W/home/.local/share/kempt"
+tool curl 'for a; do [ "$prev" = -o ] && echo ": installer" >"$a"; prev="$a"; done'
+tool kempt '[ "$1" = init ] || exit 0
+d="$HOME/.config/kempt/repo"
+[ "$(git -C "$d" remote get-url origin)" = "$5" ] || { echo "not the origin"; exit 1; }
+git -C "$d" fetch --quiet
+[ "$(git -C "$d" rev-list --count "HEAD..@{u}")" = 0 ] || git -C "$d" merge --ff-only --quiet "@{u}"
+echo "applied $(cat "$d/kempt.toml")" >>"$HOME/kempt.log"'
+c2="$(git -C "$W/starter.git" rev-parse main~1)"
+WALK_STARTER="$W/starter.git" run follow_starter
+rc=$?
+repo="$W/home/.config/kempt/repo"
+[ "$rc" = 0 ] && [ "$(cat "$W/home/kempt.log")" = "applied 2" ] && [ "$(git -C "$repo" rev-parse HEAD)" = "$c2" ] &&
+  grep -q '^==> ok follow_starter: kempt follows the starter at its previous release' "$W/out" &&
+  ok "kempt init applies the previous release, never main, and leaves the checkout there" || fail "follow_starter (rc=$rc): $(cat "$W/out") $(cat "$W/home/kempt.log")"
+[ "$(git -C "$repo" rev-parse --abbrev-ref '@{u}')" = origin/main ] && [ "$(git -C "$repo" remote get-url origin)" = "$W/starter.git" ] &&
+  ok "after init the checkout's upstream is origin/main again, for the line's kempt update" || fail "upstream: $(git -C "$repo" config --list | grep branch)"
+
 echo "check_own_setup"
 # Their repo's checkout (the fixture), their two links into it, their own
 # line, and kempt's state with the starter as the layer subaud.

@@ -1345,29 +1345,47 @@ install_kempt() {
   command -v kempt >/dev/null 2>&1 || step_fail "$1" "kempt's installer ran, but kempt isn't on PATH"
 }
 
-# previous_starter: the starter's previous release, from kempt's checkout of
-# it. The starter has no release tags, so it is the commit before the newest
+# previous_starter: the starter's previous release, from the starter's
+# checkout in kempt's repo dir. The starter has no release tags, so it is the commit before the newest
 # that changed kempt.toml: the second line of git log -2 -- kempt.toml.
 previous_starter() {
   git -C "$WALK_KEMPT_REPO" log -2 --format=%H -- kempt.toml | sed -n 2p
 }
 
 # follow_starter [commit]: someone already on kempt, following the starter at
-# its previous release (previous_starter, unless a commit is given): kempt's
-# installer, kempt init with the starter's suite profile, then the checkout
-# put back to that commit and applied, which pulls nothing.
+# its previous release (previous_starter, unless a commit is given), as they
+# would have when that release was the starter's main: kempt's installer, the
+# starter cloned into kempt's repo dir (as kempt init clones it) and put at
+# that commit, then kempt init with the starter's suite profile, which
+# applies that commit and never main. The kempt installed may be an older
+# release that can't apply today's main.
+# kempt init reuses a checkout whose origin is the URL it is given, after
+# fetching it and fast-forwarding the branch to its upstream (kempt's
+# internal/cli/init.go updateCheckout); it has no flag to skip that. So for
+# init alone the branch's upstream is itself (branch.<b>.remote "."), which
+# leaves it where it is; then the upstream is origin's again, as a clone of
+# that time has it, for the line's kempt update to bring main.
 follow_starter() {
   install_kempt follow_starter
-  printf '$ kempt init -yes -profile suite %s\n' "$WALK_STARTER"
-  kempt init -yes -profile suite "$WALK_STARTER" || step_fail follow_starter "kempt init of the starter failed (above)"
+  [ ! -e "$WALK_KEMPT_REPO" ] || step_fail follow_starter "$WALK_KEMPT_REPO is already there: kempt follows something before the starter was cloned"
+  printf '$ git clone %s %s\n' "$WALK_STARTER" "$WALK_KEMPT_REPO"
+  git clone --quiet "$WALK_STARTER" "$WALK_KEMPT_REPO" || step_fail follow_starter "could not clone the starter (above)"
   commit="${1:-}"
   [ -n "$commit" ] || commit="$(previous_starter)"
   [ -n "$commit" ] || step_fail follow_starter "the starter's checkout has no previous change to kempt.toml"
+  branch="$(git -C "$WALK_KEMPT_REPO" symbolic-ref --short HEAD)" || step_fail follow_starter "the starter's checkout is on no branch"
   printf '$ git -C %s reset --hard %s\n' "$WALK_KEMPT_REPO" "$commit"
-  git -C "$WALK_KEMPT_REPO" reset --hard "$commit" || step_fail follow_starter "could not put the starter's checkout back to $commit"
-  printf '$ kempt apply -yes\n'
-  kempt apply -yes || step_fail follow_starter "kempt apply of the starter at $commit failed (above)"
-  step_ok follow_starter "kempt follows the starter at its previous release, $(printf '%s' "$commit" | cut -c1-12), applied"
+  git -C "$WALK_KEMPT_REPO" reset --quiet --hard "$commit" || step_fail follow_starter "could not put the starter's checkout at $commit"
+  git -C "$WALK_KEMPT_REPO" config "branch.$branch.remote" . ||
+    step_fail follow_starter "could not keep kempt init from fast-forwarding the starter's checkout to main"
+  printf '$ kempt init -yes -profile suite %s\n' "$WALK_STARTER"
+  kempt init -yes -profile suite "$WALK_STARTER" || step_fail follow_starter "kempt init of the starter at $commit failed (above)"
+  git -C "$WALK_KEMPT_REPO" config "branch.$branch.remote" origin ||
+    step_fail follow_starter "could not give the starter's checkout its upstream origin/$branch back"
+  head="$(git -C "$WALK_KEMPT_REPO" rev-parse HEAD)"
+  [ "$head" = "$(git -C "$WALK_KEMPT_REPO" rev-parse "$commit")" ] ||
+    step_fail follow_starter "kempt init moved the starter's checkout to $head, not $commit"
+  step_ok follow_starter "kempt follows the starter at its previous release, $(printf '%s' "$commit" | cut -c1-12), applied by kempt init; main was never applied"
 }
 
 # check_followed: the line took setup.sh's update branch ("Checking the
