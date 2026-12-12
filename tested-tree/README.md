@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: lookup
-        uses: subaud-tools/tools-actions/tested-tree@v0.24.1
+        uses: subaud-tools/tools-actions/tested-tree@v0.24.2
         with:
           base: main
 
