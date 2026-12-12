@@ -1,0 +1,90 @@
+name: Setup release
+description: >-
+  Publishes a release with no program to the family download contract: a
+  setup bundle the caller already built goes up as
+  <tool>.tools/dl/<tool>/<version>/<tool>_setup.tar.gz with its .sha256, a
+  receipt and its signature (the family KMS key), write-once, and
+  /dl/<tool>/latest moves only for a created, non-prerelease release that no
+  release tag on origin outranks. It builds, signs and notarizes nothing and
+  makes no GitHub release. It runs go-release's own publish-dl.sh (and so its
+  receipts and write-once checks) unchanged. Runs in the caller's job, so the
+  job's `release` environment and OIDC identity are the caller's own. Feed it
+  release-version's outputs, or the same values read from a pushed
+  <tool>/vX.Y.Z tag (see the README).
+  The calling job must check out the tree (with origin, for the tags) and
+  grant id-token: write.
+
+inputs:
+  bundle:
+    description: "Path of the built setup bundle (a gzipped tar), relative to the checkout. Published as <tool>_setup.tar.gz whatever its name."
+    required: true
+  tool:
+    description: "Tool name in /dl/<tool>/: the name kempt's download step gives as tool."
+    required: true
+  tag:
+    description: "The release tag (v1.2.3 or <tool>/v1.2.3); it must end with v<version>."
+    required: true
+  version:
+    description: "Bare semver (1.2.3, 1.2.3-rc.1)."
+    required: true
+  create:
+    description: '"true" for a new release; "false" (a re-publish) never moves latest.'
+    required: true
+  prerelease:
+    description: '"true" never moves latest.'
+    required: true
+  setup-go:
+    description: "Run actions/setup-go with go-version-file (set false if the caller already did). The receipt check is built with go."
+    required: false
+    default: "true"
+  go-version-file:
+    description: "Passed to actions/setup-go."
+    required: false
+    default: go.mod
+  dl-role-arn:
+    description: "IAM role the job assumes (OIDC) to write the downloads bucket."
+    required: true
+  dl-bucket:
+    description: "Downloads bucket."
+    required: true
+  dl-distribution-id:
+    description: "CloudFront distribution to invalidate /dl/<tool>/latest on."
+    required: true
+  receipt-key-arn:
+    description: "KMS key that signs the release receipts (pass vars.RELEASE_RECEIPT_KEY_ARN). The action fails before anything else without it."
+    required: true
+  aws-region:
+    description: "Region for the downloads role."
+    required: false
+    default: us-east-1
+
+runs:
+  using: composite
+  steps:
+    - name: Require the receipt key for a /dl release
+      shell: bash
+      env:
+        DL_TOOL: ${{ inputs.tool }}
+        RECEIPT_KEY_ARN: ${{ inputs.receipt-key-arn }}
+      run: bash "$GITHUB_ACTION_PATH/../go-release/require-receipt-key.sh"
+    - if: inputs.setup-go == 'true'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ inputs.go-version-file }}
+    - name: Configure AWS credentials (downloads)
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: ${{ inputs.dl-role-arn }}
+        aws-region: ${{ inputs.aws-region }}
+    - name: Publish to the download page
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.bundle }}
+        DL_TOOL: ${{ inputs.tool }}
+        BUCKET: ${{ inputs.dl-bucket }}
+        VERSION: ${{ inputs.version }}
+        TAG: ${{ inputs.tag }}
+        PROMOTE: ${{ inputs.create == 'true' && inputs.prerelease != 'true' }}
+        DISTRIBUTION_ID: ${{ inputs.dl-distribution-id }}
+        RECEIPT_KEY_ARN: ${{ inputs.receipt-key-arn }}
+      run: bash "$GITHUB_ACTION_PATH/publish.sh"
