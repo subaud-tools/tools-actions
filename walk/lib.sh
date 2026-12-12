@@ -79,7 +79,7 @@ WALK_PAGE_WAIT="${WALK_PAGE_WAIT:-30}"
 # The starter and kempt's installer, for the people already on kempt; kempt's
 # checkout of its base; and the own-setup person's repo and their own edit.
 WALK_STARTER="${WALK_STARTER:-https://github.com/subaud-tools/starter.git}"
-WALK_KEMPT_INSTALL="${WALK_KEMPT_INSTALL:-https://kempt.tools/install.sh}"
+WALK_KEMPT_INSTALL="${WALK_KEMPT_INSTALL:-https://kempt.subaud.tools/install.sh}"
 WALK_KEMPT_REPO="${WALK_KEMPT_REPO:-$HOME/.config/kempt/repo}"
 walk_tmp="${TMPDIR:-/tmp}"
 WALK_OWN_REPO="${WALK_OWN_REPO:-${walk_tmp%/}/walk-own-kempt}"
