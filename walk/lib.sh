@@ -1352,13 +1352,15 @@ previous_starter() {
   git -C "$WALK_KEMPT_REPO" log -2 --format=%H -- kempt.toml | sed -n 2p
 }
 
-# follow_starter [commit]: someone already on kempt, following the starter at
-# its previous release (previous_starter, unless a commit is given), as they
-# would have when that release was the starter's main: kempt's installer, the
-# starter cloned into kempt's repo dir (as kempt init clones it) and put at
-# that commit, then kempt init with the starter's suite profile, which
-# applies that commit and never main. The kempt installed may be an older
-# release that can't apply today's main.
+# follow_starter [before]: someone already on kempt, following the starter
+# as they would have had it: kempt's installer, the starter cloned into
+# kempt's repo dir (as kempt init clones it) and put at a commit, then kempt
+# init with the starter's suite profile, which applies that commit and never
+# main. The commit is the starter's previous release (previous_starter); with
+# before (a date git reads), the newest commit on the starter's main no later
+# than it (day: before the day `kempt version` names): the starter as it
+# stood when an older kempt was the latest, which
+# that kempt can apply, as today's main may need a newer kempt.
 # kempt init reuses a checkout whose origin is the URL it is given, after
 # fetching it and fast-forwarding the branch to its upstream (kempt's
 # internal/cli/init.go updateCheckout); it has no flag to skip that. So for
@@ -1366,13 +1368,25 @@ previous_starter() {
 # leaves it where it is; then the upstream is origin's again, as a clone of
 # that time has it, for the line's kempt update to bring main.
 follow_starter() {
+  before="${1:-}"
   install_kempt follow_starter
+  if [ "$before" = day ]; then
+    day="$(kempt version 2>&1 | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | head -n 1)"
+    [ -n "$day" ] || step_fail follow_starter "kempt version names no day to take the starter at: $(kempt version 2>&1 | tail -n 1)"
+    before="$day 00:00 +0000"
+  fi
   [ ! -e "$WALK_KEMPT_REPO" ] || step_fail follow_starter "$WALK_KEMPT_REPO is already there: kempt follows something before the starter was cloned"
   printf '$ git clone %s %s\n' "$WALK_STARTER" "$WALK_KEMPT_REPO"
   git clone --quiet "$WALK_STARTER" "$WALK_KEMPT_REPO" || step_fail follow_starter "could not clone the starter (above)"
-  commit="${1:-}"
-  [ -n "$commit" ] || commit="$(previous_starter)"
-  [ -n "$commit" ] || step_fail follow_starter "the starter's checkout has no previous change to kempt.toml"
+  if [ -n "$before" ]; then
+    commit="$(git -C "$WALK_KEMPT_REPO" rev-list -1 --first-parent --before="$before" HEAD)"
+    [ -n "$commit" ] || step_fail follow_starter "the starter's main has no commit from before $before"
+    which="as it stood at $before"
+  else
+    commit="$(previous_starter)"
+    [ -n "$commit" ] || step_fail follow_starter "the starter's checkout has no previous change to kempt.toml"
+    which="at its previous release"
+  fi
   branch="$(git -C "$WALK_KEMPT_REPO" symbolic-ref --short HEAD)" || step_fail follow_starter "the starter's checkout is on no branch"
   printf '$ git -C %s reset --hard %s\n' "$WALK_KEMPT_REPO" "$commit"
   git -C "$WALK_KEMPT_REPO" reset --quiet --hard "$commit" || step_fail follow_starter "could not put the starter's checkout at $commit"
@@ -1385,7 +1399,7 @@ follow_starter() {
   head="$(git -C "$WALK_KEMPT_REPO" rev-parse HEAD)"
   [ "$head" = "$(git -C "$WALK_KEMPT_REPO" rev-parse "$commit")" ] ||
     step_fail follow_starter "kempt init moved the starter's checkout to $head, not $commit"
-  step_ok follow_starter "kempt follows the starter at its previous release, $(printf '%s' "$commit" | cut -c1-12), applied by kempt init; main was never applied"
+  step_ok follow_starter "kempt follows the starter $which, $(printf '%s' "$commit" | cut -c1-12), applied by kempt init; main was never applied"
 }
 
 # check_followed: the line took setup.sh's update branch ("Checking the
@@ -1543,25 +1557,51 @@ for (const v of JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).
 ' "$api_dir/resp"
 }
 
-# tool_latest <tool>: the release /dl/<tool>/latest names, read as kempt's
-# installer reads it: a signed link from POST /links, then the pointer. Prints
-# why not, and returns 1, when it can't.
-tool_latest() {
-  printf '{"product":"%s","path":"%s/latest"}' "$(tool_product "$1")" "$1" >"$api_dir/body"
+# dl_link <tool> <path>: a signed link to <path> under the tool's /dl, from
+# the access service's POST /links, as kempt's installer asks for one, kept
+# in $api_dir/get as a curl config (the link is never on a command line).
+# Prints why not, and returns 1, when the service won't give one.
+dl_link() {
+  printf '{"product":"%s","path":"%s"}' "$(tool_product "$1")" "$2" >"$api_dir/body"
   code="$(curl -sS -o "$api_dir/resp" -w '%{http_code}' -K "$api_dir/auth" -H 'Content-Type: application/json' \
     --data-binary @"$api_dir/body" "$WALK_API/links" 2>/dev/null)" || code=""
   if [ "$code" != 200 ]; then
-    printf 'the access service answered %s to a link for %s/latest: %s' "${code:-nothing}" "$1" "$(head -c 200 "$api_dir/resp" 2>/dev/null)"
+    printf 'the access service answered %s to a link for %s: %s' "${code:-nothing}" "$2" "$(head -c 200 "$api_dir/resp" 2>/dev/null)"
     return 1
   fi
   url="$("$WALK_NODE" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).url || "")' "$api_dir/resp")"
   (umask 077 && printf 'url = "%s"\n' "$(printf '%s' "$url" | sed 's/[\\"]/\\&/g')" >"$api_dir/get")
+}
+
+# tool_latest <tool>: the release /dl/<tool>/latest names, read as kempt's
+# installer reads it: a signed link from POST /links, then the pointer. Prints
+# why not, and returns 1, when it can't.
+tool_latest() {
+  dl_link "$1" "$1/latest" || return 1
   v="$(curl -fsSL -K "$api_dir/get" 2>/dev/null | tr -d ' \t\r\n')"
   if [ -z "$v" ]; then
     printf 'could not read %s/latest' "$1"
     return 1
   fi
   printf '%s\n' "${v#v}"
+}
+
+# release_published <tool> <version>: when the release was published, to the
+# second: the Last-Modified of its receipt for this machine's tarball
+# (<tool>/<version>/<tool>_<os>_<arch>.tar.gz.receipt), fetched through a
+# signed link. The receipt itself holds no time (tool, version, file,
+# sha256: go-release's sign-receipts.sh), and go-release uploads receipts
+# just after the tarballs and before moving latest. Prints nothing when the
+# download has no Last-Modified; prints why not, and returns 1, when it
+# can't be fetched.
+release_published() {
+  f="$1/$2/$1_$(walk_platform).tar.gz.receipt"
+  dl_link "$1" "$f" || return 1
+  curl -fsS -o /dev/null -D "$api_dir/headers" -K "$api_dir/get" 2>/dev/null || {
+    printf 'could not fetch %s through its signed link' "$f"
+    return 1
+  }
+  tr -d '\r' <"$api_dir/headers" | sed -n 's/^[Ll]ast-[Mm]odified:[[:space:]]*//p' | tail -n 1
 }
 
 # choose_version <tool> <latest> <listed>: the release the updating person
@@ -1683,17 +1723,37 @@ installed_version() {
   printf '%s\n' "$iv"
 }
 
+# starter_when <kempt version>: sets when, the time the updating person's
+# starter is taken at: kempt's release's publish time (release_published,
+# to the second). A download with no Last-Modified falls back to the day
+# its kempt names in `kempt version` (after follow_starter installs it): the
+# starter's newest commit before that day (when = "<day> 00:00 +0000"),
+# with a line saying so. A release whose receipt can't be fetched fails.
+starter_when() {
+  walk_api_open || step_fail install_previous "no token at $(walk_token_file) to ask the access service with"
+  when="$(release_published kempt "$1")" || step_fail install_previous "kempt $1's publish time: $when"
+  walk_api_close
+  if [ -n "$when" ]; then
+    printf "kempt %s was published at %s (its receipt's Last-Modified): the starter is taken as it stood then\n" "$1" "$when"
+  else
+    when=day
+    printf "kempt %s's receipt has no Last-Modified: the starter is taken as it stood before the day its kempt names\n" "$1"
+  fi
+}
+
 # install_previous: someone updating from an older install: the
 # already-on-kempt machine with every core tool at an earlier release, signed
 # in. Each tool's release comes from choose_previous (the access service's
 # list; the walk's from input, or the release before latest). kempt's
-# installer at kempt's (KEMPT_VERSION), follow_starter, then apply_pinned.
+# installer at kempt's (KEMPT_VERSION), follow_starter with the starter as
+# it stood when that kempt was published (starter_when), then apply_pinned.
 # Each tool must then report the release it was pinned to.
 install_previous() {
   choose_previous
   KEMPT_VERSION="$(previous_of kempt)"
   export KEMPT_VERSION
-  follow_starter
+  starter_when "$KEMPT_VERSION"
+  follow_starter "$when"
   unset KEMPT_VERSION
   apply_pinned
   held=""

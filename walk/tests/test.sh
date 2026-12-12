@@ -410,15 +410,20 @@ echo "follow_starter"
 # fake kempt init does what kempt's does to a checkout it reuses (origin must
 # be the URL; fetch, then fast-forward to the upstream) and logs the
 # kempt.toml it applied.
-branch
-rm -rf "$W/home/.config/kempt/repo" "$W/home/.local/share/kempt"
-tool curl 'for a; do [ "$prev" = -o ] && echo ": installer" >"$a"; prev="$a"; done'
-tool kempt '[ "$1" = init ] || exit 0
+# installer_kempt: a fake installer (curl writes it) and that fake kempt.
+installer_kempt() {
+  tool curl 'for a; do [ "$prev" = -o ] && echo ": installer" >"$a"; prev="$a"; done'
+  tool kempt '[ "$1" = version ] && { echo "kempt 0.134.0 (abc1234, 2026-12-13)"; exit 0; }
+[ "$1" = init ] || exit 0
 d="$HOME/.config/kempt/repo"
 [ "$(git -C "$d" remote get-url origin)" = "$5" ] || { echo "not the origin"; exit 1; }
 git -C "$d" fetch --quiet
 [ "$(git -C "$d" rev-list --count "HEAD..@{u}")" = 0 ] || git -C "$d" merge --ff-only --quiet "@{u}"
 echo "applied $(cat "$d/kempt.toml")" >>"$HOME/kempt.log"'
+}
+branch
+rm -rf "$W/home/.config/kempt/repo" "$W/home/.local/share/kempt"
+installer_kempt
 c2="$(git -C "$W/starter.git" rev-parse main~1)"
 WALK_STARTER="$W/starter.git" run follow_starter
 rc=$?
@@ -428,6 +433,33 @@ repo="$W/home/.config/kempt/repo"
   ok "kempt init applies the previous release, never main, and leaves the checkout there" || fail "follow_starter (rc=$rc): $(cat "$W/out") $(cat "$W/home/kempt.log")"
 [ "$(git -C "$repo" rev-parse --abbrev-ref '@{u}')" = origin/main ] && [ "$(git -C "$repo" remote get-url origin)" = "$W/starter.git" ] &&
   ok "after init the checkout's upstream is origin/main again, for the line's kempt update" || fail "upstream: $(git -C "$repo" config --list | grep branch)"
+
+# With a time: the newest commit on main no later than it. The fake
+# starter's c1, c2 and c3 are dated a day apart at noon.
+dated() {
+  branch
+  rm -rf "$W/starter.git" "$W/seed"
+  git init -q --bare -b main "$W/starter.git"
+  git init -q -b main "$W/seed"
+  for n in 1 2 3; do
+    echo "$n" >"$W/seed/kempt.toml"
+    g -C "$W/seed" add -A
+    GIT_COMMITTER_DATE="2026-12-1${n}T12:00:00Z" GIT_AUTHOR_DATE="2026-12-1${n}T12:00:00Z" g -C "$W/seed" commit -q -m "c$n"
+  done
+  g -C "$W/seed" push -q "$W/starter.git" main
+  rm -rf "$W/home/.config/kempt/repo" "$W/home/.local/share/kempt" "$W/home/kempt.log"
+  installer_kempt
+}
+dated
+WALK_STARTER="$W/starter.git" run follow_starter 'Sat, 12 Dec 2026 11:59:00 GMT' &&
+  [ "$(cat "$W/home/kempt.log")" = "applied 1" ] &&
+  grep -q '^==> ok follow_starter: kempt follows the starter as it stood at Sat, 12 Dec 2026 11:59:00 GMT, ' "$W/out" &&
+  ok "with a time, kempt init applies the newest commit on main no later than it" || fail "before: $(cat "$W/out") $(cat "$W/home/kempt.log" 2>/dev/null)"
+dated
+WALK_STARTER="$W/starter.git" run follow_starter day &&
+  [ "$(cat "$W/home/kempt.log")" = "applied 2" ] &&
+  grep -q '^==> ok follow_starter: kempt follows the starter as it stood at 2026-12-13 00:00 +0000, ' "$W/out" &&
+  ok "with day, the newest commit before the day kempt version names" || fail "day: $(cat "$W/out") $(cat "$W/home/kempt.log" 2>/dev/null)"
 
 echo "check_own_setup"
 # Their repo's checkout (the fixture), their two links into it, their own
@@ -478,11 +510,12 @@ api() {
   mkdir -p "$FAKE" "$W/home/.config/subaud"
   printf 'sbt_TEST\n' >"$W/home/.config/subaud/token"
   tool curl '
-out=""; cfg=""; data=""; url=""
+out=""; cfg=""; data=""; url=""; hdr=""
 case "$*" in *sbt_TEST*) echo "token on the command line" >&2; exit 99;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
+    -D) hdr="$2"; shift ;;
     -K) cfg="$2"; shift ;;
     -w|-H) shift ;;
     --data-binary) data="${2#@}"; shift ;;
@@ -501,6 +534,11 @@ case "$url" in
   */links)
     p="$(sed -n "s/.*\"path\":\"\([^\"]*\)\".*/\1/p" "$data")"
     printf "{\"url\":\"https://fake.invalid/dl/%s?Signature=x\"}" "$p" >"$out"; printf 200 ;;
+  https://fake.invalid/dl/*.receipt\?*)
+    t="${url#https://fake.invalid/dl/}"; t="${t%%/*}"
+    [ -f "$FAKE/receipt-$t" ] || exit 22
+    { printf "HTTP/2 200\r\n"; [ ! -f "$FAKE/modified-$t" ] || printf "last-modified: %s\r\n" "$(cat "$FAKE/modified-$t")"; printf "\r\n"; } >"$hdr"
+    echo "$url" >>"$FAKE/receipts" ;;
   https://fake.invalid/dl/*/latest*)
     t="${url#https://fake.invalid/dl/}"; cat "$FAKE/latest-${t%%/*}" ;;
   *) exit 22 ;;
@@ -631,6 +669,26 @@ printf 'alpha\t1.1.0\t1.1.0\nbeta\t2.0.0\t2.0.0\n' >"$W/ev/previous.tsv"
 WALK_CORE="alpha beta" run record_latest &&
   [ "$(cat "$W/ev/previous.tsv")" = "$(printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0')" ] &&
   ok "record_latest puts each tool's latest, read now, in previous.tsv" || fail "record: $(cat "$W/out"; cat "$W/ev/previous.tsv")"
+
+echo "release_published and starter_when"
+api
+echo '{}' >"$FAKE/receipt-kempt"
+echo 'Sat, 12 Dec 2026 18:01:02 GMT' >"$FAKE/modified-kempt"
+printf 'set -eu\n. "%s"\nstarter_when "$1"\nprintf "when=%%s\\n" "$when"\n' "$LIB" >"$W/when.sh"
+when_run() { env -u XDG_CONFIG_HOME HOME="$W/home" WALK_EVIDENCE="$W/ev" WALK_PLATFORM=linux_amd64 PATH="$W/home/.local/bin:$PATH" sh "$W/when.sh" "$1" >"$W/out" 2>&1; }
+when_run 0.134.0 &&
+  grep -qx 'https://fake.invalid/dl/kempt/0.134.0/kempt_linux_amd64.tar.gz.receipt?Signature=x' "$FAKE/receipts" &&
+  grep -qF "kempt 0.134.0 was published at Sat, 12 Dec 2026 18:01:02 GMT (its receipt's Last-Modified)" "$W/out" &&
+  grep -qx 'when=Sat, 12 Dec 2026 18:01:02 GMT' "$W/out" &&
+  ok "the starter's time is kempt's release's receipt's Last-Modified, fetched through a signed link" || fail "published: $(cat "$W/out")"
+rm "$FAKE/modified-kempt"
+when_run 0.134.0 && grep -qx 'when=day' "$W/out" && grep -qF "receipt has no Last-Modified" "$W/out" &&
+  ok "a receipt with no Last-Modified falls back to the day, saying so" || fail "no header: $(cat "$W/out")"
+rm "$FAKE/receipt-kempt"
+when_run 0.134.0
+rc=$?
+[ "$rc" = 1 ] && grep -qF "==> FAILED install_previous: kempt 0.134.0's publish time: could not fetch kempt/0.134.0/kempt_linux_amd64.tar.gz.receipt" "$W/out" &&
+  ok "a receipt that can't be fetched fails install_previous" || fail "no receipt (rc=$rc): $(cat "$W/out")"
 
 echo "put_build"
 # A fake pull request build: tarballs as go-release packages them, each
