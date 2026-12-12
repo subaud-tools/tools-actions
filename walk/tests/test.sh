@@ -464,11 +464,35 @@ rc=$?
 
 updated
 release beta 2.2.0 2.0.0 2.1.0 2.2.0
+printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.2.0\n' >"$W/ev/previous.tsv"
 tool beta 'echo "beta 2.1.0"'
 WALK_CORE="alpha beta" run check_updated
 rc=$?
 [ "$rc" = 1 ] && grep -qF '==> FAILED check_updated: beta moved from 2.0.0 to 2.1.0, not to its latest release 2.2.0' "$W/out" &&
   ok "a tool that moved, but not to latest, fails naming it" || fail "not latest (rc=$rc): $(cat "$W/out")"
+
+updated
+release beta 2.2.0 2.0.0 2.1.0 2.2.0
+tool beta 'echo "beta 2.2.0"'
+WALK_CORE="alpha beta" run check_updated &&
+  grep -qF '==> ok check_updated: every core tool moved to its latest release: alpha 1.1.0 -> 1.2.0, beta 2.0.0 -> 2.2.0 (newer than 2.1.0, the latest before the line ran)' "$W/out" &&
+  ok "a release listed after the recorded latest, landed between the line and the check, passes" || fail "newer: $(cat "$W/out")"
+
+updated
+release beta 2.2.0 2.0.0 2.1.0
+tool beta 'echo "beta 2.2.0"'
+WALK_CORE="alpha beta" run check_updated
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED check_updated: beta moved from 2.0.0 to 2.2.0, not to its latest release 2.1.0' "$W/out" &&
+  ok "a newer version the list doesn't show fails" || fail "unlisted (rc=$rc): $(cat "$W/out")"
+
+two
+tool alpha 'echo "alpha 1.1.0"'
+tool beta 'echo "beta 2.0.0"'
+printf 'alpha\t1.1.0\t1.1.0\nbeta\t2.0.0\t2.0.0\n' >"$W/ev/previous.tsv"
+WALK_CORE="alpha beta" run record_latest &&
+  [ "$(cat "$W/ev/previous.tsv")" = "$(printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0')" ] &&
+  ok "record_latest puts each tool's latest, read now, in previous.tsv" || fail "record: $(cat "$W/out"; cat "$W/ev/previous.tsv")"
 
 echo "check_addresses"
 fresh
