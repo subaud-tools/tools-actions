@@ -498,6 +498,39 @@ rc=$?
 [ "$rc" = 1 ] && grep -qF "==> FAILED check_own_setup: $W/home/.claude/CLAUDE.md lost their own line" "$W/out" &&
   ok "their edited line gone fails naming the file" || fail "edit gone (rc=$rc): $(cat "$W/out")"
 
+echo "own-setup with a starter branch"
+branch
+own
+proposed="$(git -C "$W/starter.git" rev-parse feat)"
+main="$(git -C "$W/starter.git" rev-parse main)"
+layer="$W/home/layer checkout"
+kempt_state "{\"repo_dir\":\"$repo\",\"repo_url\":\"$W/own\",\"layers\":[]}"
+printf 'git clone -q "$WALK_STARTER" "$HOME/layer checkout"\n' >"$W/layer.sh"
+# Clone again in the same walk shell after the setup process returns.
+echo 'if [ "$1" = run_setup_line ]; then git clone -q "$WALK_STARTER" "$HOME/outside"; fi' >>"$W/person.sh"
+walk_layer() {
+  WALK_PERSON=own-setup WALK_STARTER="file://$W/starter.git" WALK_STARTER_REF=feat WALK_STARTER_COMMIT="$1" \
+    WALK_OWN_REPO="$W/own" WALK_FIXTURES="$(dirname "$FIX")" WALK_SETUP_FILE="$W/layer.sh" run "$2"
+}
+walk_layer "$main" run_setup_line
+[ "$?" = 1 ] && [ ! -e "$layer" ] && grep -F "$main" "$W/ev/steps.tsv" | grep -qF "$proposed" &&
+  ok "a moved starter branch fails before setup with both commits" || fail "moved branch: $(cat "$W/out")"
+walk_layer "$proposed" run_setup_line &&
+  [ "$(git -C "$layer" rev-parse HEAD)" = "$proposed" ] &&
+  [ "$(git -C "$layer" config remote.origin.url)" = "file://$W/starter.git" ] &&
+  [ "$(git -C "$W/home/outside" rev-parse HEAD)" = "$main" ] &&
+  ok "only the setup clone gets the proposal, keeping the starter URL" || fail "layer clone: $(cat "$W/out")"
+layer_state() {
+  kempt_state "{\"repo_dir\":\"$repo\",\"repo_url\":\"$W/own\",\"layers\":[{\"name\":\"subaud\",\"source\":{\"url\":\"file://$W/starter.git\",\"dir\":\"$1\"}}]}"
+}
+layer_state "$layer"
+walk_layer "$proposed" check_own_setup &&
+  ok "the proposed layer passes with their own base and edits" || fail "proposed layer: $(cat "$W/out")"
+layer_state "$W/home/outside"
+walk_layer "$proposed" check_own_setup
+[ "$?" = 1 ] && grep -F "$main" "$W/out" | grep -qF "$proposed" &&
+  ok "main in the layer's source.dir fails with both commits" || fail "wrong layer: $(cat "$W/out")"
+
 echo "install_previous and check_updated"
 # A fake access service: the fake curl answers GET /versions/<tool> from
 # $FAKE/versions-<tool> (the JSON list's items), POST /links with a link to

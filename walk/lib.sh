@@ -42,7 +42,8 @@
 #   WALK_SETUP_FILE a setup.sh to run in place of the one fetched from
 #                   WALK_SETUP_URL (a pull request's own setup line)
 #   WALK_STARTER_REF a branch of the starter for kempt to follow before the
-#                   line (follow_starter_ref)
+#                   line, or to add as a layer for own-setup
+#   WALK_STARTER_COMMIT the pull request head required for that layer
 #   WALK_PLATFORM   <os>_<arch> of this machine's tarballs (default: from
 #                   uname, as go-release names them: darwin_arm64, linux_amd64)
 
@@ -103,6 +104,7 @@ WALK_SETUP_FILE="${WALK_SETUP_FILE:-}"
 WALK_BUILD_TOOLS="${WALK_BUILD_TOOLS:-}"
 WALK_BUILD_COMMIT="${WALK_BUILD_COMMIT:-}"
 WALK_STARTER_REF="${WALK_STARTER_REF:-}"
+WALK_STARTER_COMMIT="${WALK_STARTER_COMMIT:-}"
 WALK_BIN="${WALK_BIN:-$HOME/.local/bin}"
 # While kempt's build runs the line, kempt's installer (which the line runs
 # again for someone keeping their own setup) installs here instead.
@@ -294,13 +296,14 @@ prepare_token() {
 # run_setup_line: the line the site gives, with no key, as a person pastes it:
 # the script is fetched to the evidence folder, then that copy is run. With
 # WALK_SETUP_FILE (a pull request's own setup.sh) that file is the copy, in
-# place of the fetched one. Before it, follow_starter_ref (WALK_STARTER_REF)
-# and kempt's build (put_build before-line), watched while the line runs
-# (kempt_watch); after it, the rest of the build (put_build after-line).
+# place of the fetched one. Before it, follow_starter_ref or (for own-setup)
+# prepare_starter_layer with WALK_STARTER_REF, and kempt's build (put_build
+# before-line), watched while the line runs (kempt_watch); after it, the
+# rest of the build (put_build after-line).
 run_setup_line() {
   kempt_first=0
   build_has kempt && kempt_first=1
-  if [ -n "$WALK_STARTER_REF" ]; then
+  if [ -n "$WALK_STARTER_REF" ] && [ "$WALK_PERSON" != own-setup ]; then
     # kempt's build, when there is one, is the kempt that first follows the
     # starter's branch too; that kempt init puts its release back, so the
     # build goes in again below.
@@ -320,6 +323,14 @@ run_setup_line() {
     curl -fsSL "$WALK_SETUP_URL" -o "$WALK_EVIDENCE/setup.sh" ||
       step_fail run_setup_line "could not fetch $WALK_SETUP_URL"
   fi
+  set -- sh -s --
+  layer_remote=""
+  if [ -n "$WALK_STARTER_REF" ] && [ "$WALK_PERSON" = own-setup ]; then
+    prepare_starter_layer
+    # Only setup and its children see the rewrite, never the walk's own git.
+    set -- env GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=url.file://$layer_remote.insteadOf" \
+      "GIT_CONFIG_VALUE_0=$WALK_STARTER" "$@"
+  fi
   # Its output goes straight to the terminal, as a person's does. For the
   # failure's one line it is read back from the recording, which asciinema
   # writes as it goes: the events written after this point.
@@ -334,13 +345,17 @@ run_setup_line() {
     # the installer will install it once the build is released. The line
     # runs in the background so kempt_watch can see which kempt each of its
     # kempt commands runs.
-    KEMPT_INSTALL_DIR="$WALK_KEMPT_ASIDE" sh -s -- <"$WALK_EVIDENCE/setup.sh" &
+    KEMPT_INSTALL_DIR="$WALK_KEMPT_ASIDE" "$@" <"$WALK_EVIDENCE/setup.sh" &
     line_pid=$!
     kempt_watch_start "$line_pid"
     wait "$line_pid" || rc=$?
     kempt_watch_stop
   else
-    sh -s -- <"$WALK_EVIDENCE/setup.sh" || rc=$?
+    "$@" <"$WALK_EVIDENCE/setup.sh" || rc=$?
+  fi
+  if [ -n "$layer_remote" ]; then
+    rm -rf "$layer_remote"
+    trap - EXIT
   fi
   # What the line printed is kept in setup-out.txt, for the failure's one
   # line and for a person's own checks (which branch of setup.sh it took).
@@ -975,6 +990,22 @@ git_installed() {
   command -v git >/dev/null 2>&1 || step_fail follow_starter_ref "apt-get installed git, but it isn't on PATH"
 }
 
+# Let the line add the starter for the first time, under the personal base.
+# A normal clone of this temporary remote checks out the proposal as main.
+prepare_starter_layer() {
+  [ -n "$WALK_STARTER_COMMIT" ] || step_fail prepare_starter_layer "no pull request head for $WALK_STARTER_REF"
+  layer_remote="$(mktemp -d "${walk_tmp%/}/walk-starter.XXXXXXXX")" ||
+    step_fail prepare_starter_layer "could not make a temporary starter repo"
+  trap 'rm -rf "$layer_remote"' EXIT
+  git init -q --bare -b main "$layer_remote" || step_fail prepare_starter_layer "could not initialize the starter repo"
+  git -C "$layer_remote" fetch --quiet "$WALK_STARTER" "refs/heads/$WALK_STARTER_REF:refs/heads/main" ||
+    step_fail prepare_starter_layer "could not fetch the starter's branch $WALK_STARTER_REF as main"
+  fetched="$(git -C "$layer_remote" rev-parse --verify HEAD)" || fetched=""
+  commits="expected $WALK_STARTER_COMMIT, fetched ${fetched:-nothing}"
+  [ "$fetched" = "$WALK_STARTER_COMMIT" ] || step_fail prepare_starter_layer "$commits"
+  step_ok prepare_starter_layer "starter branch $WALK_STARTER_REF: $commits"
+}
+
 # follow_starter_ref: kempt follows the starter's branch $WALK_STARTER_REF
 # when the line runs, as follow_starter puts it at its previous release: its
 # checkout (still on main) is reset to the branch's head, and the line's
@@ -982,9 +1013,8 @@ git_installed() {
 # which is what merging the branch makes. setup.sh's kempt init clones the
 # starter's main, so someone whose kempt follows nothing yet gets kempt (the
 # build's, when there is one; else kempt's installer) and kempt init with
-# the starter first, and the line takes kempt update. Someone whose kempt
-# follows their own repo takes the starter as a layer, which the line adds
-# from main: the step fails for them.
+# the starter first, and the line takes kempt update. An unexpected base fails here;
+# own-setup uses prepare_starter_layer instead.
 follow_starter_ref() {
   ref="$WALK_STARTER_REF"
   git_installed
@@ -1315,8 +1345,8 @@ walk_kempt_state() {
 }
 
 # kempt_state_field <field>: from state.json, repo_url, repo_dir, or layers
-# (each layer as name=source-url, space-separated). Prints nothing when the
-# state or the field isn't there.
+# (each layer as name=source-url, space-separated), or subaud_dir (the
+# subaud layer checkout). Prints nothing for a missing state or field.
 kempt_state_field() {
   f="$(walk_kempt_state)"
   [ -f "$f" ] || return 0
@@ -1325,6 +1355,7 @@ kempt_state_field() {
 const [file, field] = process.argv.slice(1);
 const s = JSON.parse(require("fs").readFileSync(file, "utf8"));
 if (field === "layers") console.log((s.layers || []).map((l) => `${l.name}=${(l.source && (l.source.url || l.source.dir)) || ""}`).join(" "));
+else if (field === "subaud_dir") console.log(s.layers?.find(l => l.name === "subaud")?.source?.dir || "");
 else console.log(s[field] || "");
 ' "$f" "$1"
 }
@@ -1502,12 +1533,22 @@ check_own_setup() {
     [ "${l%%=*}" != subaud ] || layer="${l#*=}"
   done
   is_starter "$layer" || step_fail check_own_setup "kempt has no layer subaud following the starter (layers: $(kempt_state_field layers))"
+  layer_result=""
+  if [ -n "$WALK_STARTER_REF" ]; then
+    layer_dir="$(kempt_state_field subaud_dir)"
+    installed=""
+    if [ -n "$layer_dir" ] && [ -e "$layer_dir/.git" ]; then
+      installed="$(git -C "$layer_dir" rev-parse --verify HEAD 2>/dev/null)" || installed=""
+    fi
+    layer_result="; subaud source.dir ${layer_dir:-missing}: expected $WALK_STARTER_COMMIT, installed ${installed:-nothing}"
+    [ -n "$installed" ] && [ "$installed" = "$WALK_STARTER_COMMIT" ] || step_fail check_own_setup "wrong layer$layer_result"
+  fi
   repo_dir="$(kempt_state_field repo_dir)"
   why="$(own_link_ok "$HOME/.config/own/aliases" config/own/aliases)" || step_fail check_own_setup "$why"
   why="$(own_link_ok "$HOME/.claude/CLAUDE.md" claude/CLAUDE.md)" || step_fail check_own_setup "$why"
   grep -qxF -- "$WALK_OWN_EDIT" "$HOME/.claude/CLAUDE.md" ||
     step_fail check_own_setup "$HOME/.claude/CLAUDE.md lost their own line \"$WALK_OWN_EDIT\""
-  step_ok check_own_setup "kempt follows their repo with the starter as the layer subaud under it; ~/.config/own/aliases and ~/.claude/CLAUDE.md are still links into their checkout with their text, and their own line is kept"
+  step_ok check_own_setup "kempt follows their repo with the starter as the layer subaud under it; ~/.config/own/aliases and ~/.claude/CLAUDE.md are still links into their checkout with their text, and their own line is kept$layer_result"
 }
 
 # walk_token_file: where prepare_token left the test account's token, as
