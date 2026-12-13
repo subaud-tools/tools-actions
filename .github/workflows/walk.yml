@@ -54,7 +54,7 @@ on:
         default: ""
         type: string
       starter_ref:
-        description: "A branch of subaud-tools/starter for kempt to follow when the line runs: its checkout is reset to the branch before the line, and the line's kempt update puts main under it. Not for own-setup. Empty: the starter's main"
+        description: "A branch of subaud-tools/starter for kempt to follow when the line runs: its checkout is reset to the branch before the line, and the line's kempt update puts main under it. For own-setup, the line adds the pull request head as a layer instead. Empty: the starter's main"
         required: false
         default: ""
         type: string
@@ -98,6 +98,7 @@ jobs:
       WALK_SYSTEM: ${{ matrix.system }}
       WALK_FROM: ${{ inputs.from }}
       WALK_STARTER_REF: ${{ inputs.starter_ref }}
+      WALK_STARTER_COMMIT: ${{ inputs.person == 'own-setup' && inputs.starter_ref != '' && github.event.pull_request.head.sha || '' }}
       WALK_BUILD_TOOLS: ${{ inputs.tools }}
       BUILD: ${{ inputs.build }}
       WALK_BUILD_COMMIT: ${{ inputs.build != '' && (inputs.commit || github.event.pull_request.head.sha || github.sha) || '' }}
@@ -133,7 +134,6 @@ jobs:
             [[ "$WALK_BUILD_TOOLS" =~ ^[a-z][a-z0-9-]*(\ +[a-z][a-z0-9-]*)*$ ]] || { echo "::error::with build, tools names the tools the caller built, space-separated, like: kempt muster"; exit 1; }
             [[ "$WALK_BUILD_COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::commit must be a commit sha (7 to 40 hex)"; exit 1; }
           fi
-          if [ -n "$WALK_STARTER_REF" ] && [ "$PERSON" = own-setup ]; then echo "::error::starter_ref can't walk own-setup: that person takes the starter as a layer, which the line adds from its main"; exit 1; fi
           if [ -n "$SETUP_LINE" ]; then
             [[ "$SETUP_LINE" =~ ^[A-Za-z0-9._/-]+$ && "$SETUP_LINE" != /* && "$SETUP_LINE" != *..* ]] || { echo "::error::setup_line must be a path inside the calling repo, like sites/subaud.tools/setup.sh"; exit 1; }
           fi
@@ -280,7 +280,7 @@ jobs:
             -e PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             -e WALK_NODE="$WALK_TOOLS_DIR/bin/node" \
             -e WALK_EVIDENCE -e WALK_PERSON -e WALK_SYSTEM -e WALK_FROM -e WALK_ASCIINEMA -e SUBAUD_TOKEN \
-            -e WALK_BUILD -e WALK_BUILD_TOOLS -e WALK_BUILD_COMMIT -e WALK_SETUP_FILE -e WALK_STARTER_REF \
+            -e WALK_BUILD -e WALK_BUILD_TOOLS -e WALK_BUILD_COMMIT -e WALK_SETUP_FILE -e WALK_STARTER_REF -e WALK_STARTER_COMMIT \
             walk sh "$src/walk/$PERSON.sh" || rc=$?
           [ "$rc" = 0 ] || exit "$rc"
           # The pages, from a browser outside the machine (as a WSL person's
