@@ -60,9 +60,8 @@ WALK_NODE="${WALK_NODE:-node}"
 # that serve a page (creel has none: it is a masked popup).
 WALK_TOOLS="${WALK_TOOLS:-kempt cast diazo galley muster creel billet}"
 WALK_PAGES="${WALK_PAGES:-kempt cast diazo galley muster billet}"
-# Tools whose `login` isn't tools-common's: cast and creel (tackle) send any
-# word they don't know to their picker or popup, so `cast login` opens cast's
-# picker. Their sign-in is the machine's, which the other tools' login reports.
+# Older cast and creel builds open a picker or popup for login. Tackle tests
+# the shared login routes with fake handlers; keep those calls out of the walk.
 WALK_NO_LOGIN="${WALK_NO_LOGIN:-cast creel}"
 # How long one tool command gets before the walk calls it hung.
 WALK_CMD_WAIT="${WALK_CMD_WAIT:-60}"
