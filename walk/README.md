@@ -320,7 +320,7 @@ ownership via `WALK_SPARE/active`, and boots a uniquely named clone. It
 allows three minutes for guest discovery and readiness and 30 minutes for
 the story. Only after pinned SSH, marker, display and sole-running-clone
 checks does it send `lib.sh`, `guest.sh` and the three candidate files to a
-new private guest directory. `sh guest.sh new-to-kempt` runs there, never
+new private guest directory. `sh guest.sh new-to-kempt <marker>` runs there, never
 on the host. The guest must publish only safe, immutable files under
 `finalized/`, writing `READY` last. Even on failure the host requests only
 `steps.tsv`, `identity.json` and `video.mp4` after that marker. Missing files
@@ -334,3 +334,59 @@ the spare with the owner. After an interruption or collision never assume
 a VM belongs to this walk. Confirm ownership before any manual removal,
 verify absence and the stopped base, then clear the stale `active` record.
 A lifecycle check alone is not desktop or release proof.
+
+### New-user guest contract (unverified until the spare-Mac review)
+
+Prepare these **only in the separately approved image**, never on the host:
+
+- On macOS 14 or newer, build `desktop/Guest.swift` from the reviewed revision
+  without `SYNTHETIC`. Sign it, verify its signature and install it read-only
+  as `/usr/local/libexec/walk-guest`. Register a one-shot Aqua LaunchAgent
+  `tools.subaud.walk-guest` for `walk`, with that executable and `serve` as
+  its arguments, no KeepAlive. Grant only that helper Accessibility and Screen
+  Recording. Create `~/.walk-control` empty, mode 700. SSH `probe` and `submit`
+  kickstart this agent in `gui/<uid>` and wait for a unique response; only the
+  agent checks the console, drives windows and runs the scenario. Verify these
+  prerequisites again if the binary, login session or image changes.
+- Put Node and asciinema 3 under `/usr/local/libexec/walk-tools/` as `node`
+  and `asciinema`, outside the person's PATH. Provide the guest's own
+  approved test machine entitlement through a restricted guest-only file
+  `/usr/local/etc/walk/entitlement`, provisioned separately from the payload.
+  Missing or empty access stops before setup. Never provide a provider login.
+- Under `/usr/local/etc/walk/` keep a read-only `marker` matching the spare's
+  pin and a read-only `expectations.json` prepared independently of the run.
+  Both must be protected from changes by the walk login. No default routes,
+  first-use discovery or accepting the URL that appeared. Missing or invalid
+  expectations block before setup. Never put private values in this repo.
+
+Have the owner verify the following JSON fields against the **specific**
+provider's published sign-in contract, the reviewed Cast/session routing
+source and trusted, non-sensitive UI references for the installed versions.
+Record the sources and revisions privately with the image. If a route,
+window, prompt or safe area cannot be verified independently, do not run.
+
+| Field | Required evidence |
+| --- | --- |
+| `routes.provider` | Exact HTTPS origin and encoded path of the visible handoff. No user info, query or fragment. An installer URL is not sign-in evidence. |
+| `routes.page` | Exact loopback scheme, host, port and path for the intended session page. The loaded front browser web area must also show the exact static session label `subaud-start/start`. A dynamic route that cannot be pinned ahead of time blocks the walk. |
+| `browser`, `terminalTitle` | Browser bundle ID and exact Ghostty window title containing `subaud-start/start`. The terminal must expose its text through Accessibility. |
+| `dialogs` | Array of exact `{bundle,title,button}` rules for approved first-launch dialogs only. Never approve authentication, private input or permission bypasses. |
+| `returns`, `agentPrompt` | Ordered array of exact final terminal lines where Return is the approved first-launch action, then the exact agent line where Return opens sign-in. Use `[]` for no preliminary actions. No input after this transition. |
+| `terminalTile`, `pageTile` | Each has integer `x`, `y` offsets in window points and lowercase `sha256` for an independently reviewed 640×160 content crop. Never include chrome, private fields or changing content. Hash the reference as device RGB premultiplied little-endian BGRA, including zeroed row padding, at the guest's rendering settings. Do not learn a digest from a candidate frame. |
+
+The helper samples the two verified windows, not a continuous desktop feed.
+Each approved view is held for one second; black intervals and `gap` rows
+indicate withheld capture. Changed pixels, a missing window or ambiguous
+state cannot establish a pass. It never captures the provider transition.
+`steps.tsv` is elapsed milliseconds, step and outcome. `identity.json` holds
+the checked pins, numeric tool versions and “Sign-in reached, completion not
+tested.” `video.mp4` is published only after the encoder finishes. The private
+terminal cast, setup output and raw diagnostics stay in the disposable clone.
+The shared setup path checks the running build; the guest also compares the
+installed binary with the pinned archive, hashes the executed setup copy and
+checks the final starter checkout without pre-installing a starter.
+
+`sh walk/desktop/tests.sh handoff` exercises the decision only with synthetic
+observations and no desktop frameworks. `sh -n walk/desktop/guest.sh` and
+`swiftc -typecheck walk/desktop/Guest.swift` check the guest sources. These
+checks establish neither a working UI nor safe live capture.

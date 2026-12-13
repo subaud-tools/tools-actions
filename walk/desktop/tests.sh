@@ -1,9 +1,44 @@
 #!/bin/sh
 set -eu
-[ "${1-}" = lifecycle ] || exit 2
 umask 077
 root=$(mktemp -d "$PWD/.desktop.XXXXXXXX")
 trap 'rm -rf "$root"' EXIT
+if [ "${1-}" = handoff ]; then
+    # Compile only the pure verdict, never the guest or framework imports.
+    [ -f walk/desktop/Guest.swift ] || { echo 'FAIL: missing handoff verdict'; exit 1; }
+    cp walk/desktop/Guest.swift "$root/check.swift"
+    cat >> "$root/check.swift" <<'SWIFT'
+let expected = Routes(provider: "https://auth.example.invalid/start", page: "http://127.0.0.1:3333/session/start")
+let pinned = Pins(revision: String(repeating: "a", count: 40), starter: String(repeating: "b", count: 40),
+                  tool: "kempt", build: String(repeating: "c", count: 64), setup: String(repeating: "d", count: 64))
+for unsafe in ["", expected.provider + "?state=hidden", "https://localhost/start"] {
+    if Routes(provider: unsafe, page: expected.page).valid() { print("FAIL: unsafe expectation"); exit(1) }
+}
+let session = "subaud-start/start"
+let good = Observation(terminal: session, page: expected.page, loadedSession: session,
+                       destination: expected.provider + "?code=private-fixture", candidate: pinned, video: true)
+func verdict(_ o: Observation) -> String? { o.verdict(expected, pinned) }
+func reject(_ change: (inout Observation) -> Void) {
+    var other = good
+    change(&other)
+    if verdict(other) != nil { exit(1) }
+}
+reject { $0.terminal = nil } // Process alone, no matching Ghostty window.
+reject { $0.page = "http://127.0.0.1:3333/other" }
+reject { $0.loadedSession = "other/start" }
+reject { $0.destination = "https://auth.example.invalid.attacker.invalid/start" }
+reject { $0.destination = expected.provider + "/other" }
+reject { $0.candidate.build = String(repeating: "e", count: 64) }
+reject { $0.video = false }
+guard let result = verdict(good), result == "Sign-in reached, completion not tested." else { exit(1) }
+print(result)
+SWIFT
+    TMPDIR="$root" swift -module-cache-path "$root/modules" -D SYNTHETIC "$root/check.swift" > "$root/result" 2>&1 || { cat "$root/result"; exit 1; }
+    if grep -q 'private-fixture' "$root/result"; then echo 'FAIL: private parameter escaped'; exit 1; fi
+    grep -Fx 'Sign-in reached, completion not tested.' "$root/result"
+    exit 0
+fi
+[ "${1-}" = lifecycle ] || exit 2
 mkdir "$root/bin" "$root/spare" "$root/out" "$root/candidate" "$root/desktop"
 # Only these executables exist on the controller's PATH. No inherited SSH,
 # Tart, home or login settings; even a missing fake cannot fall through.
@@ -58,6 +93,7 @@ elif cmd.endswith('ssh'):
         print('other ready' if mode == 'wrong' else 'fixture dark' if mode == 'dark' else 'fixture ready')
     elif 'tar -x' in remote:
         log('dispatch')
+        assert remote.endswith('sh guest.sh new-to-kempt fixture')
         with tarfile.open(mode='r|', fileobj=sys.stdin.buffer) as bundle:
             assert sorted(m.name for m in bundle) == ['guest.sh','kempt_darwin_arm64.tar.gz','lib.sh','pins.json','setup.sh']
         log('received')

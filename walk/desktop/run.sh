@@ -195,7 +195,7 @@ def main():
         step = 'story'
         dispatched = True
         call(*ssh, f'umask 077 && mkdir {name} && cd {name} && tar -xf - && '
-             'sh guest.sh new-to-kempt', data=data, output=sp.DEVNULL, timeout=1800)
+             f'sh guest.sh new-to-kempt {marker}', data=data, output=sp.DEVNULL, timeout=1800)
         passed = True
     finally:
         failed_at = step
