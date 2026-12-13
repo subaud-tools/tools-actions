@@ -218,11 +218,31 @@ walk_state_dir() {
 
 # ---- the steps -----------------------------------------------------------------
 
+# linux_profile <profile directory>: keep the profile itself out of the artifacts.
+linux_profile() {
+  if [ "$WALK_SYSTEM:$WALK_PERSON" = ubuntu:new-to-kempt ]; then
+    [ -f "$1/.bash_profile" ] && [ -r "$1/.bash_profile" ] ||
+      step_fail stock_machine "expected a readable runner ~/.bash_profile for new-to-kempt"
+    step_ok stock_machine "kept the runner's existing ~/.bash_profile for the clean Bash login"
+    return
+  fi
+  if [ -r "$1/.bash_login" ]; then
+    step_fail stock_machine "an existing ~/.bash_login would hide the ordinary ~/.profile case"
+  fi
+  if [ -f "$1/.bash_profile" ]; then
+    backup="$(mktemp "$1/.bash_profile.walk.XXXXXX")" ||
+      step_fail stock_machine "could not reserve a backup for ~/.bash_profile"
+    mv "$1/.bash_profile" "$backup" ||
+      step_fail stock_machine "could not set aside the runner image's ~/.bash_profile"
+    printf '%s\n' "Set aside as ${backup##*/} in the runner's home" >"$WALK_EVIDENCE/runner-bash_profile.txt"
+  fi
+  step_ok stock_machine "no ~/.bash_profile or ~/.bash_login hides ~/.profile"
+}
+
 # stock_machine: makes GitHub's runner look like a person's machine where the
 # image differs in a way that changes what the person would see.
 # - Ubuntu: the image puts a ~/.bash_profile in every home (from /etc/skel,
-#   for nvm); stock Ubuntu has none, so its login shells read ~/.profile,
-#   where the setup line writes the PATH. It is set aside in the evidence.
+#   for nvm). Keep it for new-to-kempt; the others use stock Ubuntu's ~/.profile.
 # - macOS: cast opens the session's window by AppleScript to Google Chrome,
 #   and macOS asks the person to allow that once (they click OK). No one can
 #   click on a runner, so the walk allows it in TCC beforehand, as GitHub's
@@ -237,13 +257,7 @@ walk_state_dir() {
 stock_machine() {
   case "$(uname -s)" in
     Linux)
-      if [ -f "$HOME/.bash_profile" ]; then
-        mv "$HOME/.bash_profile" "$WALK_EVIDENCE/runner-bash_profile.txt" ||
-          step_fail stock_machine "could not set aside the runner image's ~/.bash_profile"
-        step_ok stock_machine "set aside the runner image's ~/.bash_profile, which stock Ubuntu doesn't have"
-      else
-        step_ok stock_machine "nothing of the runner image's to set aside"
-      fi
+      linux_profile "$HOME"
       ;;
     Darwin)
       now="$(date +%s)"
@@ -1167,6 +1181,23 @@ check_tools() {
   step_ok check_tools "$seen: each starts, says it is signed in, and a new terminal finds it"
 }
 
+# In a recorded Linux walk, compare the printed command as text, not shell input.
+session_socket() {
+  "$WALK_NODE" - "$1" "$WALK_SESSION" "${linux_handoff:-}" <<'JS'
+const fs = require("fs");
+const [file, name, output] = process.argv.slice(2);
+const s = (JSON.parse(fs.readFileSync(file, "utf8")).sessions || []).find((x) => x.name === name);
+if (!s) process.exit(1);
+if (output) {
+  const quote = x => `'${x.replaceAll("'", "'\\''")}'`;
+  const command = `tmux -L ${quote(s.socket || "")} attach -t ${quote(s.name)}`;
+  if (!s.socket || !fs.existsSync(output) || !fs.readFileSync(output, "utf8").split("\n")
+      .some(line => line.trim() === command || line.trimEnd().endsWith("with: " + command))) process.exit(2);
+}
+console.log(s.socket || "");
+JS
+}
+
 # check_session: cast lists the session setup.sh opened, and what was typed in
 # it opens the agent on the first prompt.
 check_session() {
@@ -1176,12 +1207,8 @@ check_session() {
   walk_run "$list" cast list --json || rc=$?
   cat "$list"
   [ "$rc" = 0 ] || step_fail check_session "cast list --json $(said "$rc" "$list")"
-  socket="$("$WALK_NODE" -e '
-const [file, name] = process.argv.slice(1);
-const s = (JSON.parse(require("fs").readFileSync(file, "utf8")).sessions || []).find((x) => x.name === name);
-if (!s) process.exit(1);
-console.log(s.socket || "");
-' "$list" "$WALK_SESSION")" || {
+  socket="$(session_socket "$list")" || {
+    [ "$?" != 2 ] || step_fail check_session "setup-out.txt lacks the tmux -L instruction for $WALK_SESSION and its socket in cast-list.json"
     session_diag
     step_fail check_session "cast lists no session $WALK_SESSION (session-diag.txt)"
   }
@@ -1221,6 +1248,7 @@ console.log(s.socket || "");
     how="its pane shows \"$WALK_PROMPT\" typed (the process's arguments couldn't be read) and $WALK_AGENT runs under it (pid $agent_pid)"
   fi
   printf '%s\n' "$agent" >"$WALK_EVIDENCE/agent-process.txt"
+  if [ -n "${linux_handoff:-}" ]; then how="$how; setup printed the matching tmux -L instruction"; fi
   step_ok check_session "cast lists $WALK_SESSION, and $how"
 }
 
@@ -2113,6 +2141,7 @@ walk_main() {
     inside)
       : "${WALK_EVIDENCE:?}"
       date +%s >"$WALK_EVIDENCE/.t0"
+      if [ "$(uname -s)" = Linux ]; then linux_handoff="$WALK_EVIDENCE/setup-out.txt"; fi
       person
       ;;
     pages)
