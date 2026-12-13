@@ -15,8 +15,43 @@ for unsafe in ["", expected.provider + "?state=hidden", "https://localhost/start
     if Routes(provider: unsafe, page: expected.page).valid() { print("FAIL: unsafe expectation"); exit(1) }
 }
 let session = "subaud-start/start"
+// The old two stills passed even without openings or prompt evidence.
+var stills = SequenceProof(dialogs: 1, prompts: 1)
+stills.frame(.terminal, at: 1)
+stills.frame(.page, at: 2)
+if stills.complete { exit(1) }
+func sequence(skip: Scene? = nil, reversed: Bool = false, brief: Scene? = nil, split: Bool = false) -> SequenceProof {
+    var proof = SequenceProof(dialogs: 1, prompts: 1)
+    var now = 0.0
+    for scene in [Scene.terminalOpening, .dialog(0), .prompt(0), .pageOpening, .page, .terminal] {
+        if reversed && scene == .dialog(0) { proof.action(scene, at: now) }
+        if scene != skip {
+            for _ in 0..<(scene == brief ? 1 : 5) {
+                now += 0.15
+                proof.frame(scene, at: now)
+                if split { proof.gap() }
+            }
+        }
+        now += 0.05
+        if scene == .dialog(0) || scene == .prompt(0) { proof.action(scene, at: now) }
+        proof.gap()
+    }
+    return proof
+}
+let recorded = sequence()
+if sequence(brief: .terminalOpening).complete || sequence(brief: .pageOpening).complete {
+    print("FAIL: one opening still passed")
+    exit(1)
+}
+if sequence(brief: .terminal).complete || sequence(brief: .dialog(0)).complete || sequence(split: true).complete { exit(1) }
+guard recorded.complete, !sequence(reversed: true).complete, !sequence(skip: .dialog(0)).complete,
+      !sequence(skip: .prompt(0)).complete, !sequence(skip: .pageOpening).complete,
+      !sequence(skip: .terminalOpening).complete, !sequence(skip: .page).complete else { exit(1) }
+var outOfOrder = recorded
+outOfOrder.frame(.terminal, at: 0.1)
+if outOfOrder.complete { exit(1) }
 let good = Observation(terminal: session, page: expected.page, loadedSession: session,
-                       destination: expected.provider + "?code=private-fixture", candidate: pinned, video: true)
+                       destination: expected.provider + "?code=private-fixture", candidate: pinned, video: true, sequence: recorded)
 func verdict(_ o: Observation) -> String? { o.verdict(expected, pinned) }
 func reject(_ change: (inout Observation) -> Void) {
     var other = good
@@ -30,6 +65,7 @@ reject { $0.destination = "https://auth.example.invalid.attacker.invalid/start" 
 reject { $0.destination = expected.provider + "/other" }
 reject { $0.candidate.build = String(repeating: "e", count: 64) }
 reject { $0.video = false }
+reject { $0.sequence = stills }
 guard let result = verdict(good), result == "Sign-in reached, completion not tested." else { exit(1) }
 print(result)
 SWIFT

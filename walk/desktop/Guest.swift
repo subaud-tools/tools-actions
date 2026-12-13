@@ -31,14 +31,72 @@ struct Routes: Decodable {
         return parts.string == expected
     }
 }
+enum Scene: Hashable {
+    case terminalOpening, pageOpening, terminal, page, dialog(Int), prompt(Int)
+    var label: String {
+        switch self {
+        case .terminalOpening: return "ghostty-opening"
+        case .pageOpening: return "browser-opening"
+        case .terminal: return "ghostty-agent"
+        case .page: return "session-page"
+        case .dialog(let index): return "dialog-\(index)"
+        case .prompt(let index): return "prompt-\(index)"
+        }
+    }
+}
+
+// Only frames actually accepted by the encoder count. A gap ends a run;
+// neither a long hold nor a few widely separated samples prove an interval.
+struct SequenceProof {
+    private let required: Set<Scene>
+    private var seen = Set<Scene>()
+    private var actions = Set<Scene>()
+    private var active: Scene?
+    private var first = 0.0, last = -1.0
+    private var count = 0
+    private(set) var valid = true
+    init(dialogs: Int, prompts: Int) {
+        required = Set((0..<dialogs).map(Scene.dialog) + (0..<prompts).map(Scene.prompt))
+    }
+    mutating func gap() { active = nil }
+    mutating func frame(_ scene: Scene, at time: Double) {
+        if time <= last { valid = false }
+        if scene != active || time - last > 0.5 {
+            first = time
+            count = 0
+        }
+        active = scene
+        last = time
+        count += 1
+        if (scene == .terminalOpening || scene == .pageOpening) && count >= 2 && last - first >= 0.08 {
+            seen.insert(scene)
+        }
+        if ready(scene) {
+            if scene == .terminal && seen.contains(.terminalOpening) { seen.insert(scene) }
+            if scene == .page && seen.contains(.pageOpening) { seen.insert(scene) }
+        }
+    }
+    func ready(_ scene: Scene) -> Bool {
+        active == scene && count >= 4 && last - first >= 0.45
+    }
+    mutating func action(_ scene: Scene, at time: Double) {
+        if !ready(scene) || time < last || time - last > 0.5 || !actions.insert(scene).inserted { valid = false }
+        last = time
+        gap()
+    }
+    var complete: Bool {
+        valid && required == actions && seen.contains(.terminal) && seen.contains(.page)
+    }
+}
 struct Observation {
     var terminal, page, loadedSession, destination: String?
     var candidate: Pins
     var video: Bool
+    var sequence: SequenceProof
     func verdict(_ routes: Routes, _ pins: Pins) -> String? {
         guard terminal == intended, loadedSession == intended,
               routes.matches(page, routes.page), routes.matches(destination, routes.provider),
-              candidate == pins, video else { return nil }
+              candidate == pins, video, sequence.complete else { return nil }
         return "Sign-in reached, completion not tested."
     }
 }
@@ -66,26 +124,35 @@ private func hashFile(_ file: URL) throws -> String { digest(try Data(contentsOf
 private func exact(_ value: String, _ pattern: String) -> Bool {
     value.range(of: "^(?:" + pattern + ")$", options: .regularExpression) != nil
 }
-private struct Tile: Decodable {
-    let x, y: Int
-    let sha256: String
+private struct View: Decodable {
+    let x, y, width, height: Int
+    let hashes: [String]
 }
-private struct Dialog: Decodable { let bundle, title, button: String }
+private struct Opening: Decodable { let title: String; let view: View }
+private struct Dialog: Decodable { let bundle, title, button: String; let view: View }
 private struct Policy: Decodable {
     let routes: Routes
     let browser, terminalTitle, agentPrompt: String
     let returns: [String]
     let dialogs: [Dialog]
-    let terminalTile, pageTile: Tile
+    let promptViews: [View]
+    let terminalOpening, pageOpening: Opening
+    let terminalView, pageView: View
 
     func validate() throws {
         try check(routes.valid() && !browser.isEmpty && terminalTitle.contains(intended))
         try check(!agentPrompt.isEmpty && !returns.contains("") && !returns.contains(agentPrompt))
+        try check(promptViews.count == returns.count && !terminalOpening.title.isEmpty && !pageOpening.title.isEmpty)
         for dialog in dialogs {
             try check(!dialog.bundle.isEmpty && !dialog.title.isEmpty && !dialog.button.isEmpty)
         }
-        for tile in [terminalTile, pageTile] {
-            try check(tile.x >= 0 && tile.y >= 0 && exact(tile.sha256, "[a-f0-9]{64}"))
+        let views = [terminalOpening.view, pageOpening.view, terminalView, pageView] + promptViews + dialogs.map(\.view)
+        var assigned = Set<String>()
+        for view in views {
+            try check(view.x >= 0 && view.y >= 0 && view.width > 0 && view.height > 0 && !view.hashes.isEmpty)
+            for hash in view.hashes {
+                try check(exact(hash, "[a-f0-9]{64}") && assigned.insert(hash).inserted)
+            }
         }
     }
 }
@@ -149,19 +216,19 @@ private func focused(_ app: NSRunningApplication) -> AXUIElement? {
     guard let win = attr(element, "AXFocusedWindow"), CFGetTypeID(win) == AXUIElementGetTypeID() else { return nil }
     return (win as! AXUIElement)
 }
-private func handleDialog(_ window: AXUIElement, _ bundle: String, _ policy: Policy) throws -> Bool {
+private func dialogButton(_ window: AXUIElement, _ bundle: String, _ policy: Policy) throws -> (Int, AXUIElement)? {
     let sheets = attr(window, "AXSheets") as? [AXUIElement] ?? []
     let target = sheets.first ?? window
     guard !sheets.isEmpty || attr(target, "AXModal") as? Bool == true ||
-            ["AXDialog", "AXSystemDialog"].contains(string(target, "AXSubrole") ?? "") else { return false }
-    guard sheets.count <= 1, let rule = policy.dialogs.first(where: {
+            ["AXDialog", "AXSystemDialog"].contains(string(target, "AXSubrole") ?? "") else { return nil }
+    guard sheets.count <= 1, let index = policy.dialogs.firstIndex(where: {
         $0.bundle == bundle && $0.title == string(target, "AXTitle")
     }) else { throw Blocked.incomplete }
     let buttons = try nodes(target).filter {
-        string($0, "AXRole") == "AXButton" && string($0, "AXTitle") == rule.button
+        string($0, "AXRole") == "AXButton" && string($0, "AXTitle") == policy.dialogs[index].button
     }
-    try check(buttons.count == 1 && AXUIElementPerformAction(buttons[0], kAXPressAction as CFString) == .success)
-    return true
+    try check(buttons.count == 1)
+    return (index, buttons[0])
 }
 
 // Only the currently focused, session-bound terminal may receive Return.
@@ -186,67 +253,101 @@ private func loaded(_ window: AXUIElement) throws -> (String, Bool)? {
     return (url.absoluteString, labels.contains { string($0, "AXValue") == intended })
 }
 
-// Capture discrete, approved content rectangles, never a display stream.
-// Even an AX race or a changed pixel withholds that frame from the encoder.
+// A fresh, window-filtered ScreenCaptureKit frame on every safe polling tick.
+// The encoder sees only approved content at its actual guest-display position.
 @available(macOS 14.0, *)
 private final class Movie {
     let writer: AVAssetWriter
     let input: AVAssetWriterInput
     let adaptor: AVAssetWriterInputPixelBufferAdaptor
-    var count = 0
-    init(_ url: URL) throws {
+    let bounds = CGDisplayBounds(CGMainDisplayID())
+    let timeline: Timeline
+    var proof: SequenceProof
+    private var current: Scene?
+    private var lastFrame = -1.0
+    private var closed = false
+    init(_ url: URL, _ timeline: Timeline, _ policy: Policy) throws {
+        self.timeline = timeline
+        proof = SequenceProof(dialogs: policy.dialogs.count, prompts: policy.returns.count)
+        let width = Int(bounds.width), height = Int(bounds.height)
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 160])
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height])
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
             sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                                          kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 160])
+                                          kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height])
         try check(writer.canAdd(input))
         writer.add(input)
         try check(writer.startWriting())
         writer.startSession(atSourceTime: .zero)
     }
-    func append(_ image: CGImage?, _ hash: String?, at time: Double) throws {
+    private func append(_ image: CGImage?, rect: CGRect, at time: Double) throws {
         guard let pool = adaptor.pixelBufferPool else { throw Blocked.incomplete }
         var optional: CVPixelBuffer?
         try check(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &optional) == kCVReturnSuccess)
         guard let buffer = optional else { throw Blocked.incomplete }
         try check(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
-        guard let base = CVPixelBufferGetBaseAddress(buffer), let canvas = CGContext(data: base,
-              width: 640, height: 160, bitsPerComponent: 8, bytesPerRow: stride,
-              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        else { throw Blocked.incomplete }
-        memset(base, 0, stride * 160)
-        if let image { canvas.draw(image, in: CGRect(x: 0, y: 0, width: 640, height: 160)) }
-        let actual = digest(Data(bytes: base, count: stride * 160))
-        CVPixelBufferUnlockBaseAddress(buffer, [])
-        if image != nil { try check(actual == hash) }
-        try check(input.isReadyForMoreMediaData && adaptor.append(buffer, withPresentationTime: CMTime(seconds: time, preferredTimescale: 600)))
+        do {
+            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            guard let base = CVPixelBufferGetBaseAddress(buffer), let canvas = CGContext(data: base,
+                  width: Int(bounds.width), height: Int(bounds.height), bitsPerComponent: 8, bytesPerRow: stride,
+                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { throw Blocked.incomplete }
+            memset(base, 0, stride * Int(bounds.height))
+            if let image { canvas.draw(image, in: rect) }
+        }
+        try check(input.isReadyForMoreMediaData && adaptor.append(buffer, withPresentationTime: CMTime(seconds: time, preferredTimescale: 60000)))
     }
-    func sample(_ app: NSRunningApplication, _ window: AXUIElement, tile: Tile, at time: Double) async throws {
+    func gap() throws {
+        guard current != nil else { return }
+        current = nil
+        proof.gap()
+        try append(nil, rect: .zero, at: min(timeline.elapsed, lastFrame + 0.15))
+        try timeline.mark("capture", "gap")
+    }
+    func frame(_ scene: Scene, _ app: NSRunningApplication, _ window: AXUIElement, _ view: View) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         let windows = content.windows.filter { $0.owningApplication?.processID == app.processIdentifier && $0.windowLayer == 0 }
         guard windows.count == 1, let target = windows.first, target.title == string(window, "AXTitle"),
-              app.isActive, focused(app) == window else { throw Blocked.incomplete }
+              app.isActive, focused(app) == window, bounds.contains(target.frame) else { throw Blocked.incomplete }
         let options = SCStreamConfiguration()
-        options.width = 640
-        options.height = 160
+        options.width = view.width
+        options.height = view.height
         options.showsCursor = false
-        options.sourceRect = CGRect(x: tile.x, y: tile.y, width: 640, height: 160)
-        try check(CGRect(origin: .zero, size: target.frame.size).contains(options.sourceRect))
+        options.sourceRect = CGRect(x: view.x, y: view.y, width: view.width, height: view.height)
+        let local = CGRect(origin: .zero, size: target.frame.size)
+        try check(local.contains(options.sourceRect) && options.sourceRect.width >= local.width * 0.75 && options.sourceRect.height >= local.height * 0.5)
         let filter = SCContentFilter(desktopIndependentWindow: target)
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: options)
-        try check(app.isActive && focused(app) == window)
-        try append(image, tile.sha256, at: time)
-        try await Task.sleep(nanoseconds: 1_000_000_000)
-        try append(nil, nil, at: time + 1)
-        count += 1
+        let time = timeline.elapsed
+        try desktopReady()
+        try check(app.isActive && focused(app) == window && CGDisplayBounds(CGMainDisplayID()) == bounds)
+        guard image.width == view.width, image.height == view.height,
+              let pixels = image.dataProvider?.data, view.hashes.contains(digest(pixels as Data)) else { throw Blocked.incomplete }
+        if time - lastFrame > 0.5 { try gap() }
+        let changed = current != scene
+        let rect = options.sourceRect.offsetBy(dx: target.frame.minX, dy: target.frame.minY)
+        let output = CGRect(x: rect.minX, y: bounds.height - rect.maxY, width: rect.width, height: rect.height)
+        try append(image, rect: output, at: time)
+        proof.frame(scene, at: time)
+        current = scene
+        lastFrame = time
+        if changed { try timeline.mark(scene.label, "visible") }
+    }
+    func beforeAction(_ scene: Scene) throws {
+        proof.action(scene, at: timeline.elapsed)
+        try check(proof.valid)
+        try gap()
     }
     func finish() async throws {
-        try check(count >= 2)
-        input.markAsFinished()
-        await writer.finishWriting()
+        if !closed {
+            closed = true
+            guard lastFrame >= 0 else { writer.cancelWriting(); throw Blocked.incomplete }
+            try gap()
+            input.markAsFinished()
+            await writer.finishWriting()
+        }
         try check(writer.status == .completed)
     }
 }
@@ -284,6 +385,7 @@ private final class Timeline {
     init(_ file: URL) { self.file = file }
     // Keep the shared checks' fixed identifiers, never their free-form diagnostics.
     private var consumed = 0
+    private(set) var prepared = false
     func progress(_ raw: URL) throws {
         guard let data = try? String(contentsOf: raw.appendingPathComponent("steps.tsv"), encoding: .utf8) else { return }
         let lines = data.components(separatedBy: "\n").dropLast()
@@ -291,6 +393,7 @@ private final class Timeline {
             let fields = line.components(separatedBy: "\t")
             guard fields.count >= 3, ["ok", "FAIL"].contains(fields[0]),
                   ["prepare_token", "put_build", "run_setup_line", "check_kempt", "check_tools", "check_session"].contains(fields[1]) else { continue }
+            if fields[1] == "prepare_token" && fields[0] == "ok" { prepared = true }
             try mark(fields[1], fields[0])
         }
         consumed = lines.count
@@ -301,74 +404,114 @@ private final class Timeline {
     }
 }
 
+// Poll from before first launch until handoff. Every tick independently
+// identifies the front window and takes at most one fresh, verified frame.
+@available(macOS 14.0, *)
+private func visible(_ policy: Policy, _ movie: Movie, _ timeline: Timeline,
+                     promptIndex: Int, allowReturn: Bool) async throws -> Scene? {
+    try desktopReady()
+    guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
+          let win = focused(app) else { try movie.gap(); return nil }
+    if let (index, button) = try dialogButton(win, bundle, policy) {
+        let scene = Scene.dialog(index)
+        try await movie.frame(scene, app, win, policy.dialogs[index].view)
+        if movie.proof.ready(scene) {
+            guard let (again, target) = try dialogButton(win, bundle, policy), again == index,
+                  target == button, app.isActive, focused(app) == win else { throw Blocked.incomplete }
+            try movie.beforeAction(scene)
+            try check(AXUIElementPerformAction(button, kAXPressAction as CFString) == .success)
+            try timeline.mark(scene.label, "pressed")
+        }
+        return nil
+    }
+    let title = string(win, "AXTitle")
+    if bundle == policy.browser {
+        if let (url, bound) = try loaded(win) {
+            try check(bound && policy.routes.matches(url, policy.routes.page))
+            try await movie.frame(.page, app, win, policy.pageView)
+            return movie.proof.ready(.page) ? .page : nil
+        }
+        let areas = try nodes(win).filter { string($0, "AXRole") == "AXWebArea" }
+        if title == policy.pageOpening.title, areas.count == 1,
+           let url = attr(areas[0], "AXURL") as? URL, policy.routes.matches(url.absoluteString, policy.routes.page) {
+            try await movie.frame(.pageOpening, app, win, policy.pageOpening.view)
+        } else { try movie.gap() }
+        return nil
+    }
+    guard bundle == "com.mitchellh.ghostty" else { try movie.gap(); return nil }
+    guard title == policy.terminalTitle, let current = try prompt(win) else {
+        if title == policy.terminalOpening.title {
+            try await movie.frame(.terminalOpening, app, win, policy.terminalOpening.view)
+        } else { try movie.gap() }
+        return nil
+    }
+    if promptIndex < policy.returns.count {
+        let scene = Scene.prompt(promptIndex)
+        try check(current == policy.returns[promptIndex])
+        try await movie.frame(scene, app, win, policy.promptViews[promptIndex])
+        if allowReturn && movie.proof.ready(scene) {
+            try check(try prompt(win) == current)
+            try check(string(win, "AXTitle") == policy.terminalTitle)
+            try movie.beforeAction(scene)
+            try pressReturn(app, win)
+            try timeline.mark(scene.label, "pressed")
+            return scene
+        }
+        return nil
+    }
+    try check(current == policy.agentPrompt)
+    try await movie.frame(.terminal, app, win, policy.terminalView)
+    return movie.proof.ready(.terminal) ? .terminal : nil
+}
+
 @available(macOS 14.0, *)
 private func drive(_ policy: Policy, _ movie: Movie, _ timeline: Timeline, _ candidate: Pins) async throws -> Observation {
-    var observation = Observation(candidate: candidate, video: false)
-    var prompts = policy.returns[...]
-    var sent = false
+    var observation = Observation(candidate: candidate, video: false, sequence: movie.proof)
+    var index = 0
     let deadline = timeline.elapsed + 150
     while timeline.elapsed < deadline {
-        try await Task.sleep(nanoseconds: 350_000_000)
-        try desktopReady()
-        guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
-              let win = focused(app) else { continue }
-        if sent {
-            // No further input or capture once the provider transition starts.
-            if bundle == policy.browser, let (url, _) = try loaded(win), policy.routes.matches(url, policy.routes.provider) {
-                observation.destination = policy.routes.provider
-                try timeline.mark("provider", "matched")
-                return observation
-            }
-            continue
-        }
-        if try handleDialog(win, bundle, policy) {
-            try timeline.mark("first-launch", "pressed")
-            continue
-        }
-        if bundle == policy.browser {
-            guard let (url, bound) = try loaded(win) else { continue }
-            try check(bound && policy.routes.matches(url, policy.routes.page))
-            if observation.page == nil {
-                try await movie.sample(app, win, tile: policy.pageTile, at: timeline.elapsed)
-                observation.page = policy.routes.page
-                observation.loadedSession = intended
-                try timeline.mark("session-page", "visible")
-                try timeline.mark("capture", "gap")
-            }
+        try await Task.sleep(nanoseconds: 90_000_000)
+        let scene = try await visible(policy, movie, timeline, promptIndex: index, allowReturn: true)
+        if scene == .prompt(index) { index += 1; continue }
+        if scene == .page {
+            observation.page = policy.routes.page
+            observation.loadedSession = intended
             let terminals = NSRunningApplication.runningApplications(withBundleIdentifier: "com.mitchellh.ghostty")
             guard terminals.count == 1, let terminal = terminals.first, let target = focused(terminal),
                   string(target, "AXTitle") == policy.terminalTitle else { continue }
+            try movie.gap()
             try check(AXUIElementPerformAction(target, kAXRaiseAction as CFString) == .success)
             continue
         }
-        guard bundle == "com.mitchellh.ghostty", string(win, "AXTitle") == policy.terminalTitle,
-              let current = try prompt(win) else { continue }
-        if let next = prompts.first {
-            try check(current == next)
-            try pressReturn(app, win)
-            prompts = prompts.dropFirst()
-            try timeline.mark("agent-first-launch", "pressed")
-            continue
-        }
-        try check(current == policy.agentPrompt)
-        if observation.terminal == nil {
-            try await movie.sample(app, win, tile: policy.terminalTile, at: timeline.elapsed)
-            observation.terminal = intended
-            try timeline.mark("ghostty-agent", "visible")
-            try timeline.mark("capture", "gap")
-        }
+        guard scene == .terminal else { continue }
+        observation.terminal = intended
         if observation.page == nil {
             let browsers = NSRunningApplication.runningApplications(withBundleIdentifier: policy.browser)
             guard browsers.count == 1, let browser = browsers.first, let page = focused(browser),
                   let (url, bound) = try loaded(page), bound && policy.routes.matches(url, policy.routes.page) else { continue }
+            try movie.gap()
             try check(AXUIElementPerformAction(page, kAXRaiseAction as CFString) == .success)
             continue
         }
-        try check(string(win, "AXTitle") == policy.terminalTitle)
-        try check(try prompt(win) == policy.agentPrompt)
-        try pressReturn(app, win)
-        sent = true
+        try movie.gap()
+        observation.sequence = movie.proof
+        try check(movie.proof.complete)
+        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == "com.mitchellh.ghostty",
+              let win = focused(app), string(win, "AXTitle") == policy.terminalTitle,
+              try prompt(win) == policy.agentPrompt else { throw Blocked.incomplete }
         try timeline.mark("sign-in", "gap")
+        try pressReturn(app, win)
+        // No capture or input during or after the provider transition.
+        while timeline.elapsed < deadline {
+            try await Task.sleep(nanoseconds: 350_000_000)
+            try desktopReady()
+            if let browser = NSWorkspace.shared.frontmostApplication, browser.bundleIdentifier == policy.browser,
+               let window = focused(browser), let (url, _) = try loaded(window), policy.routes.matches(url, policy.routes.provider) {
+                observation.destination = policy.routes.provider
+                try timeline.mark("provider", "matched")
+                return observation
+            }
+        }
     }
     throw Blocked.incomplete
 }
@@ -382,6 +525,8 @@ private func story(_ root: URL, _ marker: String, _ policy: Policy) async throws
     let timeline = Timeline(output.appendingPathComponent("steps.tsv"))
     let ready = output.appendingPathComponent("READY")
     let process = Process()
+    let file = raw.appendingPathComponent("video.mp4")
+    var recording: Movie?
     do {
         try timeline.mark("candidate", "checking")
         let pins = try JSONDecoder().decode(Pins.self, from: Data(contentsOf: root.appendingPathComponent("pins.json")))
@@ -400,23 +545,21 @@ private func story(_ root: URL, _ marker: String, _ policy: Policy) async throws
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
         try timeline.mark("setup", "gap")
+        let movie = try Movie(file, timeline, policy)
+        recording = movie
         try process.run()
         while process.isRunning {
             try check(timeline.elapsed < 1450)
-            try await Task.sleep(nanoseconds: 500_000_000)
-            try desktopReady()
+            try await Task.sleep(nanoseconds: 90_000_000)
             try timeline.progress(raw)
-            if let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
-               let window = focused(app), try handleDialog(window, bundle, policy) {
-                try timeline.mark("first-launch", "pressed")
+            if timeline.prepared {
+                _ = try await visible(policy, movie, timeline, promptIndex: 0, allowReturn: false)
             }
         }
         try timeline.progress(raw)
-        try check(process.terminationReason == .exit && process.terminationStatus == 0)
+        try check(timeline.prepared && process.terminationReason == .exit && process.terminationStatus == 0)
         let (actual, versions) = try observed(root, pins)
         try timeline.mark("setup-and-shared-checks", "passed")
-        let file = raw.appendingPathComponent("video.mp4")
-        let movie = try Movie(file)
         var observation = try await drive(policy, movie, timeline, actual)
         try await movie.finish()
         observation.video = (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0
@@ -428,6 +571,12 @@ private func story(_ root: URL, _ marker: String, _ policy: Policy) async throws
         try Data().write(to: ready, options: .atomic)
     } catch {
         if process.isRunning { process.terminate() }
+        try? fm.removeItem(at: output.appendingPathComponent("identity.json"))
+        // Keep only the successfully encoded prefix of approved frames. Never
+        // promote raw capture or create a success identity on this path.
+        if let recording, (try? await recording.finish()) != nil {
+            try? fm.moveItem(at: file, to: output.appendingPathComponent("video.mp4"))
+        }
         try timeline.mark("walk", "incomplete")
         try Data().write(to: ready, options: .atomic)
         throw error

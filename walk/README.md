@@ -370,14 +370,32 @@ window, prompt or safe area cannot be verified independently, do not run.
 | `routes.provider` | Exact HTTPS origin and encoded path of the visible handoff. No user info, query or fragment. An installer URL is not sign-in evidence. |
 | `routes.page` | Exact loopback scheme, host, port and path for the intended session page. The loaded front browser web area must also show the exact static session label `subaud-start/start`. A dynamic route that cannot be pinned ahead of time blocks the walk. |
 | `browser`, `terminalTitle` | Browser bundle ID and exact Ghostty window title containing `subaud-start/start`. The terminal must expose its text through Accessibility. |
-| `dialogs` | Array of exact `{bundle,title,button}` rules for approved first-launch dialogs only. Never approve authentication, private input or permission bypasses. |
-| `returns`, `agentPrompt` | Ordered array of exact final terminal lines where Return is the approved first-launch action, then the exact agent line where Return opens sign-in. Use `[]` for no preliminary actions. No input after this transition. |
-| `terminalTile`, `pageTile` | Each has integer `x`, `y` offsets in window points and lowercase `sha256` for an independently reviewed 640×160 content crop. Never include chrome, private fields or changing content. Hash the reference as device RGB premultiplied little-endian BGRA, including zeroed row padding, at the guest's rendering settings. Do not learn a digest from a candidate frame. |
+| `dialogs` | Every expected first-launch dialog, as `{bundle,title,button,view}`. Require an exact match and the approved prompt in view before pressing its button. Never approve authentication, private input or permission bypasses. |
+| `returns`, `promptViews`, `agentPrompt` | Ordered exact terminal lines where Return is approved, a corresponding view for each, then the exact agent line where Return opens sign-in. Use empty arrays for no preliminary Returns. No input or capture after this transition. |
+| `terminalOpening`, `pageOpening` | Each `{title,view}` describes the opening window **before** the settled session. The browser must already identify the pinned session URL while loading. Missing this interval blocks proof. |
+| `terminalView`, `pageView` | Approved views of the settled agent prompt and the loaded session page respectively. |
 
-The helper samples the two verified windows, not a continuous desktop feed.
-Each approved view is held for one second; black intervals and `gap` rows
-indicate withheld capture. Changed pixels, a missing window or ambiguous
-state cannot establish a pass. It never captures the provider transition.
+A view has `x`, `y`, `width`, `height` in window points and `hashes`, a
+nonempty list of independently approved lowercase SHA-256 digests of the
+ScreenCaptureKit image provider bytes at that size and rendering configuration.
+Review every variant outside the walk. Each digest belongs to only one scene.
+The rectangle must show the window context and relevant prompt or session,
+cover at least 75% of window width and 50% of height, and exclude browser
+chrome, private fields and credentials. If that's impossible, stop. Never
+learn safe pixels from a candidate.
+
+After test entitlement preparation, the helper checks the front window on
+each polling tick (90 ms plus processing). It acquires a fresh window-filtered
+frame during approved intervals, checks its digest before encoding and places
+it at its guest position on a black canvas the size of the guest display.
+No other desktop pixels enter the movie. Timestamps are elapsed capture times,
+not artificial holds. Black intervals and `gap` rows mark suspended capture.
+Each opening needs at least two frames over 80 ms before its settled window;
+each settled window and expected prompt needs at least four consecutive frames
+over 450 ms, with no gap over 500 ms. The prompt must precede its action.
+Unknown pixels stop the walk. On failure a finalized safe prefix, when
+available, accompanies the incomplete step record; it cannot prove success.
+
 `steps.tsv` is elapsed milliseconds, step and outcome. `identity.json` holds
 the checked pins, numeric tool versions and “Sign-in reached, completion not
 tested.” `video.mp4` is published only after the encoder finishes. The private
