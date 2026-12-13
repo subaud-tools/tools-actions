@@ -113,6 +113,9 @@ elif cmd.endswith('tart'):
     else:
         assert vm.read_text() in args
         if action == 'run':
+            assert args == ['run', '--no-graphics', '--no-clipboard', vm.read_text()]
+            assert os.path.samefile('/dev/null', '/dev/stdin')
+            log('isolated-launch')
             while vm.exists() and not (root/'stop').exists(): time.sleep(.02)
         elif action == 'ip': print('192.168.64.2')
         elif action == 'stop': (root/'stop').touch()
@@ -189,6 +192,7 @@ delete
 list' ] || fail 'guest failure did not collect before verified cleanup'
 grep -qx 'safe steps.tsv' "$root"/out/*/steps.tsv || fail 'safe record lost'
 run success
+grep -qx isolated-launch "$root/events" || fail 'guest launch was not isolated'
 printf changed > "$root/candidate/setup.sh"
 run changed
 [ ! -s "$root/events" ] || fail 'accepted changed setup'

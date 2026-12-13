@@ -269,7 +269,7 @@ private, so that build is a stand-in made in the same run: their latest
 releases repacked with the commit stamp changed to the pull request's, the
 darwin binaries signed ad hoc as go build signs them.
 
-## Private release walk on a spare Mac
+## Private release walk on a designated Mac
 
 `desktop/run.sh` is a host controller, not a GitHub action. It is **not ready
 for live use** until the guest adapter and signed helper are installed and
@@ -279,13 +279,16 @@ only Python and fake Tart, SSH and machine identity commands.
 
 ### One-time preparation (requires separate approval)
 
-1. Have the owner designate a dedicated Apple silicon spare, then approve
-   the exact preparation and verification. Check supported macOS, Python 3.9+
-   on the host and storage for a stopped base, a clone and private video.
-   Install Tart on the spare only. Check `tart list --format json` supplies
+1. Have the owner designate an Apple silicon Mac as a VM host only. Get
+   approval for preparation, then separate approval before a live walk.
+   Check supported macOS, Python 3.9+ and storage for a stopped base, one
+   clone and private video. Install Tart only on the approved host. Check `tart list --format json` supplies
    Source, Name and State and `tart run` supports `--no-graphics --no-clipboard`.
    Use a trusted PATH and a single local Tart store. No other VM may run or
    be managed concurrently; never share this image or its SSH host key.
+   Stop if isolation is unavailable. Never run setup, send desktop input or
+   capture the host display. Disable clipboard sharing and folder mounts.
+   Each walk runs inside a fresh disposable guest, never a host user account.
 2. Prepare a clean local macOS image with a disposable `walk` login, a
    logged-in desktop and restricted SSH for a dedicated walk-only key.
    No personal accounts, suite, Homebrew, product prompt approvals, shared
@@ -294,10 +297,10 @@ only Python and fake Tart, SSH and machine identity commands.
    must report exactly `<marker> ready` on one line only after checking the
    image marker and active login display. Make the marker unique to this
    image. Pin its Ed25519 public host key out of band. Shut down the image.
-3. Outside git, make one owner-only directory (mode 700) for this spare.
+3. Outside git, make one owner-only directory (mode 700) for this host.
    Set `WALK_SPARE` to its absolute path. Keep the dedicated SSH client key
    in `identity` (mode 600, no agent) and write `spare.json` with string
-   fields `uuid` (the designated spare's IOPlatformUUID), `base` (simple
+   fields `uuid` (the designated host's IOPlatformUUID), `base` (simple
    local image name), `marker` (letters, digits, `_` or `-`) and `host_key`
    (`ssh-ed25519` plus a space and the public key, no comment). Do not
    derive these pins from the target at run time.
@@ -309,13 +312,13 @@ and `pins.json`. Its five string fields are `tool` (lowercase tool name),
 `revision` and `starter` (full lowercase 40-hex commits), `build` and `setup`
 (lowercase SHA-256 of the archive and setup script respectively). Use an
 existing private output directory (mode 700) outside git. On the approved
-spare only, the release-agent interface is:
+host only, the release-agent interface is:
 
 ```sh
 sh walk/desktop/run.sh new-to-kempt <candidate-dir> <private-output-dir>
 ```
 
-The controller checks the spare and stopped inventory, acquires exclusive
+The controller checks the host and stopped inventory, acquires exclusive
 ownership via `WALK_SPARE/active`, and boots a uniquely named clone. It
 allows three minutes for guest discovery and readiness and 30 minutes for
 the story. Only after pinned SSH, marker, display and sole-running-clone
@@ -330,12 +333,12 @@ exposed evidence and have the owner revoke exposed access.
 Only a successful clone grants permission to stop and delete that name.
 The controller checks inventory again after deletion. An unresolved clone
 blocks subsequent walks: inspect the reported name and `active` record on
-the spare with the owner. After an interruption or collision never assume
+the host with the owner. After an interruption or collision never assume
 a VM belongs to this walk. Confirm ownership before any manual removal,
 verify absence and the stopped base, then clear the stale `active` record.
 A lifecycle check alone is not desktop or release proof.
 
-### New-user guest contract (unverified until the spare-Mac review)
+### New-user guest contract (unverified until the isolated guest review)
 
 Prepare these **only in the separately approved image**, never on the host:
 
@@ -353,7 +356,7 @@ Prepare these **only in the separately approved image**, never on the host:
   approved test machine entitlement through a restricted guest-only file
   `/usr/local/etc/walk/entitlement`, provisioned separately from the payload.
   Missing or empty access stops before setup. Never provide a provider login.
-- Under `/usr/local/etc/walk/` keep a read-only `marker` matching the spare's
+- Under `/usr/local/etc/walk/` keep a read-only `marker` matching the host's
   pin and a read-only `expectations.json` prepared independently of the run.
   Both must be protected from changes by the walk login. No default routes,
   first-use discovery or accepting the URL that appeared. Missing or invalid
