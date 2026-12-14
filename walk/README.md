@@ -443,6 +443,10 @@ session.` and waits, the person approves and presses Return, and the same
   then the Ghostty and page scenes; an expired hold is marked `expired`. The
   frame proof refuses a held press with no line seen, a Return before the
   held press, and a Ghostty opening before the Return.
+- After the shared checks, `check_one_session` fails the story unless
+  `cast-list.json` holds exactly one session, `subaud-start/start`, and
+  `setup-out.txt` shows setup's `Installing the suite…` line once: a second
+  session or a reinstall fails it. `new-to-kempt` doesn't run it.
 
 `sh walk/desktop/tests.sh handoff` exercises the decision and the holds only
 with synthetic observations and no desktop frameworks; `lifecycle` also checks

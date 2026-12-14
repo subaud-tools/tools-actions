@@ -277,6 +277,30 @@ for line in '    record) walk_record_terminal ;;' '    record-delayed) walk_reco
     grep -Fxq "$line" walk/desktop/guest.sh || fail "guest story path missing: $line"
 done
 [ "$(grep -E 'run_setup_line|walk_record_(terminal|visible)' walk/desktop/guest.sh | grep -Evc '^ *#|\(\) \{$')" = 4 ] || fail 'setup runs outside the two story paths'
+# The delayed story fails on a second session or a second suite install.
+sed -n '/^check_one_session() {$/,/^}$/p' walk/desktop/guest.sh > "$root/one.sh"
+[ -s "$root/one.sh" ] || fail 'no one-session check'
+one() {
+    mkdir -p "$root/ev"
+    printf '%s\n' "$1" > "$root/ev/cast-list.json"
+    printf '%s' "$2" > "$root/ev/setup-out.txt"
+    # shellcheck disable=SC2016
+    env -i PATH=/usr/bin:/bin WALK_NODE="$(command -v node)" WALK_EVIDENCE="$root/ev" /bin/sh -c \
+        'step_fail() { echo "$2"; exit 1; }; step_ok() { :; }; . "$1" && check_one_session' sh "$root/one.sh" > "$root/one.out" 2>&1
+}
+installing='Installing the suite…
+'
+one '{"sessions":[{"name":"subaud-start/start","socket":"cast-a"}]}' "$installing" || fail 'one session, one install failed'
+rc=0; one '{"sessions":[{"name":"subaud-start/start"},{"name":"other"}]}' "$installing" || rc=$?
+[ "$rc" != 0 ] || fail 'two sessions passed'
+rc=0; one '{"sessions":[{"name":"other"}]}' "$installing" || rc=$?
+[ "$rc" != 0 ] || fail 'a different session passed'
+rc=0; one '{"sessions":[{"name":"subaud-start/start"}]}' "$installing$installing" || rc=$?
+[ "$rc" != 0 ] || fail 'suite installed twice passed'
+rc=0; one '{"sessions":[{"name":"subaud-start/start"}]}' 'no install line' || rc=$?
+[ "$rc" != 0 ] || fail 'suite never installed passed'
+# Only the delayed story runs it, after check_session.
+grep -Fq '    inside-delayed) check_one_session ;;' walk/desktop/guest.sh || fail 'delayed story lacks the one-session check'
 printf changed > "$root/candidate/setup.sh"
 run changed
 [ ! -s "$root/events" ] || fail 'accepted changed setup'

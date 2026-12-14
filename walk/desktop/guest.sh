@@ -54,6 +54,21 @@ setup_unmarked() {
     export WALK_PERSON
 }
 
+# check_one_session: the delayed story's one session and one install. The
+# cast list holds exactly subaud-start/start, and setup said "Installing the
+# suite…" once (a second session or a reinstall fails the story).
+check_one_session() {
+    list=$WALK_EVIDENCE/cast-list.json
+    names=$("$WALK_NODE" -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).sessions || []; console.log(s.map(x => x.name).join(","))' "$list") \
+        || step_fail check_one_session "cast-list.json can't be read"
+    [ "$names" = subaud-start/start ] \
+        || step_fail check_one_session "cast lists ${names:-no sessions}, not only subaud-start/start"
+    installs=$(grep -c 'Installing the suite…' "$WALK_EVIDENCE/setup-out.txt" || :)
+    [ "$installs" = 1 ] \
+        || step_fail check_one_session "setup installed the suite $installs times, not once"
+    step_ok check_one_session "cast lists only subaud-start/start and setup installed the suite once"
+}
+
 case $1 in
     record|record-delayed)
         walk_begin
@@ -75,6 +90,9 @@ case $1 in record*) exit 0 ;; esac
 check_kempt
 check_tools
 check_session
+case $1 in
+    inside-delayed) check_one_session ;;
+esac
 
 # Verify the installed executable byte for byte, not just the archive label.
 archive="${WALK_BUILD_TOOLS}_darwin_arm64.tar.gz"
