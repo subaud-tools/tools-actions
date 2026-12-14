@@ -32,9 +32,10 @@ struct Routes: Decodable {
     }
 }
 enum Scene: Hashable {
-    case terminalOpening, pageOpening, terminal, page, dialog(Int), prompt(Int)
+    case terminalOpening, pageOpening, terminal, page, setup, dialog(Int), prompt(Int)
     var label: String {
         switch self {
+        case .setup: return "terminal-setup"
         case .terminalOpening: return "ghostty-opening"
         case .pageOpening: return "browser-opening"
         case .terminal: return "ghostty-agent"
@@ -47,16 +48,27 @@ enum Scene: Hashable {
 
 // Only frames actually accepted by the encoder count. A gap ends a run;
 // neither a long hold nor a few widely separated samples prove an interval.
+// A held dialog's press needs setup's line seen first, and Return in the
+// setup Terminal needs every held dialog pressed; Ghostty's opening counts
+// only after that Return.
 struct SequenceProof {
     private let required: Set<Scene>
+    private let held: Set<Int>
     private var seen = Set<Scene>()
     private var actions = Set<Scene>()
+    private var lineSeen = false
     private var active: Scene?
     private var first = 0.0, last = -1.0
     private var count = 0
     private(set) var valid = true
-    init(dialogs: Int, prompts: Int) {
-        required = Set((0..<dialogs).map(Scene.dialog) + (0..<prompts).map(Scene.prompt))
+    init(dialogs: Int, prompts: Int, held: Set<Int> = []) {
+        self.held = held
+        required = Set((0..<dialogs).map(Scene.dialog) + (0..<prompts).map(Scene.prompt) + (held.isEmpty ? [] : [.setup]))
+        if !held.allSatisfy((0..<dialogs).contains) { valid = false }
+    }
+    mutating func line() {
+        if held.isEmpty { valid = false }
+        lineSeen = true
     }
     mutating func gap() { active = nil }
     mutating func frame(_ scene: Scene, at time: Double) {
@@ -68,7 +80,8 @@ struct SequenceProof {
         active = scene
         last = time
         count += 1
-        if (scene == .terminalOpening || scene == .pageOpening) && count >= 2 && last - first >= 0.08 {
+        let answered = held.isEmpty || actions.contains(.setup)
+        if (scene == .terminalOpening && answered || scene == .pageOpening) && count >= 2 && last - first >= 0.08 {
             seen.insert(scene)
         }
         if ready(scene) {
@@ -81,12 +94,73 @@ struct SequenceProof {
     }
     mutating func action(_ scene: Scene, at time: Double) {
         if !ready(scene) || time < last || time - last > 0.5 || !actions.insert(scene).inserted { valid = false }
+        if case .dialog(let index) = scene, held.contains(index), !lineSeen { valid = false }
+        if scene == .setup && (held.isEmpty || !held.allSatisfy({ actions.contains(.dialog($0)) })) { valid = false }
         last = time
         gap()
     }
     var complete: Bool {
         valid && required == actions && seen.contains(.terminal) && seen.contains(.page)
     }
+}
+// The delayed story: setup's line once Chrome's prompt timed out, and how
+// long (seconds) a held dialog may wait for it.
+let setupLine = "Finish Chrome's prompts, then press Return to open the session."
+let holdLimit = 600.0
+func validHold(_ seconds: Double?) -> Bool {
+    guard let seconds else { return true }
+    return seconds.isFinite && seconds > 0 && seconds <= holdLimit
+}
+enum Hold: Equatable { case wait, press, expired }
+// A dialog with no hold is pressed at once. A held one waits until setup's
+// line is Terminal's last line, then Return is owed in Terminal, within the
+// same bound. Running out of either fails the story.
+struct HoldClock {
+    private var pending: [Int: (since: Double, hold: Double)] = [:]
+    private var owed: (since: Double, hold: Double)?
+    private var done = Set<Int>()
+    private(set) var answered = false
+    // A dialog not yet held or pressed; one pressed is never held again.
+    func fresh(_ index: Int) -> Bool { pending[index] == nil && !done.contains(index) }
+    mutating func dialog(_ index: Int, hold: Double?, now: Double, line: String?) -> Hold {
+        guard let hold, !done.contains(index) else { return .press }
+        let since = pending[index]?.since ?? now
+        pending[index] = (since, hold)
+        if line == setupLine { return .press }
+        return now - since > hold ? .expired : .wait
+    }
+    mutating func pressed(_ index: Int, now: Double) {
+        done.insert(index)
+        if let held = pending.removeValue(forKey: index) { owed = (now, held.hold) }
+    }
+    var owing: Bool { owed != nil }
+    func answer(now: Double, line: String?) -> Hold {
+        guard let owed else { return .wait }
+        if line == setupLine { return .press }
+        return now - owed.since > owed.hold ? .expired : .wait
+    }
+    mutating func returned() {
+        if owed != nil { owed = nil; answered = true }
+    }
+    func overdue(_ now: Double) -> Bool {
+        pending.values.contains { now - $0.since > $0.hold } || owed.map { now - $0.since > $0.hold } == true
+    }
+}
+// The file Terminal opens for the delayed story: setup's environment is
+// built from nothing, as the hidden story's Process sets it, with no walk
+// marker in it. Its exit status is left for the helper in raw/.
+func setupCommand(root: String, home: String, marker: String) -> String {
+    func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    return """
+    #!/bin/sh
+    cd \(quote(root)) || exit 1
+    printf '%s\\n' "$$" > raw/terminal.pid
+    printf '\\033]0;%s\\007' 'subaud setup'
+    /usr/bin/env -i HOME=\(quote(home)) USER=walk LOGNAME=walk SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+     TERM=xterm-256color WALK_GUEST_RUN=\(quote(root)) WALK_GUEST_MARKER=\(quote(marker)) /bin/sh guest.sh record-delayed
+    printf '%s\\n' "$?" > raw/terminal.part && mv raw/terminal.part raw/terminal.exit
+
+    """
 }
 struct Observation {
     var terminal, page, loadedSession, destination: String?
@@ -129,7 +203,12 @@ private struct View: Decodable {
     let hashes: [String]
 }
 private struct Opening: Decodable { let title: String; let view: View }
-private struct Dialog: Decodable { let bundle, title, button: String; let view: View }
+private struct Dialog: Decodable {
+    let bundle, title, button: String
+    let view: View
+    let hold: Double?
+}
+private let setupApp = "com.apple.Terminal"
 private struct Policy: Decodable {
     let routes: Routes
     let browser, terminalTitle, agentPrompt: String
@@ -138,15 +217,21 @@ private struct Policy: Decodable {
     let promptViews: [View]
     let terminalOpening, pageOpening: Opening
     let terminalView, pageView: View
+    // The delayed story's Terminal window, showing setup's line.
+    let setupTerminal: Opening?
 
-    func validate() throws {
+    var held: Set<Int> { Set(dialogs.indices.filter { dialogs[$0].hold != nil }) }
+    func validate(delayed: Bool) throws {
         try check(routes.valid() && !browser.isEmpty && terminalTitle.contains(intended))
         try check(!agentPrompt.isEmpty && !returns.contains("") && !returns.contains(agentPrompt))
         try check(promptViews.count == returns.count && !terminalOpening.title.isEmpty && !pageOpening.title.isEmpty)
         for dialog in dialogs {
-            try check(!dialog.bundle.isEmpty && !dialog.title.isEmpty && !dialog.button.isEmpty)
+            try check(!dialog.bundle.isEmpty && !dialog.title.isEmpty && !dialog.button.isEmpty && validHold(dialog.hold))
         }
-        let views = [terminalOpening.view, pageOpening.view, terminalView, pageView] + promptViews + dialogs.map(\.view)
+        // Only the delayed story has a Terminal line to wait for; it must hold a dialog.
+        try check(delayed ? !held.isEmpty && setupTerminal?.title.isEmpty == false : held.isEmpty)
+        let views = [terminalOpening.view, pageOpening.view, terminalView, pageView] + promptViews + dialogs.map(\.view) +
+            (setupTerminal.map { [$0.view] } ?? [])
         var assigned = Set<String>()
         for view in views {
             try check(view.x >= 0 && view.y >= 0 && view.width > 0 && view.height > 0 && !view.hashes.isEmpty)
@@ -162,13 +247,16 @@ private struct Policy: Decodable {
 private struct Request: Codable {
     let id, marker: String
     let directory: String?
+    let delayed: Bool
 }
 private func client(_ args: [String]) throws {
     let probe = args == ["probe"]
-    try check(probe || (args.count == 2 && args[0] == "submit"))
+    let delayed = args.count == 3 && args[2] == "delayed"
+    try check(probe || (args.count == 2 || delayed) && args[0] == "submit")
     let marker = try text(config.appendingPathComponent("marker"))
     try check(exact(marker, "[A-Za-z0-9_-]+") && (probe || args[1] == marker))
-    let request = Request(id: UUID().uuidString, marker: marker, directory: probe ? nil : fm.currentDirectoryPath)
+    let request = Request(id: UUID().uuidString, marker: marker, directory: probe ? nil : fm.currentDirectoryPath,
+                          delayed: delayed)
     let reply = control.appendingPathComponent(request.id)
     try JSONEncoder().encode(request).write(to: control.appendingPathComponent("request"), options: .withoutOverwriting)
     let job = Process()
@@ -237,6 +325,19 @@ private func prompt(_ window: AXUIElement) throws -> String? {
     guard areas.count == 1, let contents = string(areas[0], "AXValue") else { return nil }
     return contents.split(whereSeparator: \.isNewline).last.map { $0.trimmingCharacters(in: .whitespaces) }
 }
+// Terminal's last non-blank line; read without focusing the window.
+private func lastLine(_ window: AXUIElement) throws -> String? {
+    let areas = try nodes(window).filter { string($0, "AXRole") == "AXTextArea" }
+    guard areas.count == 1, let contents = string(areas[0], "AXValue") else { return nil }
+    return contents.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
+}
+private func setupWindow(_ policy: Policy) -> (NSRunningApplication, AXUIElement)? {
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: setupApp)
+    guard let title = policy.setupTerminal?.title, apps.count == 1, let app = apps.first else { return nil }
+    let windows = (attr(AXUIElementCreateApplication(app.processIdentifier), "AXWindows") as? [AXUIElement] ?? [])
+        .filter { string($0, "AXTitle") == title }
+    return windows.count == 1 ? (app, windows[0]) : nil
+}
 private func pressReturn(_ app: NSRunningApplication, _ window: AXUIElement) throws {
     try check(app.isActive && focused(app) == window)
     for down in [true, false] {
@@ -263,12 +364,13 @@ private final class Movie {
     let bounds = CGDisplayBounds(CGMainDisplayID())
     let timeline: Timeline
     var proof: SequenceProof
+    var clock = HoldClock()
     private var current: Scene?
     private var lastFrame = -1.0
     private var closed = false
     init(_ url: URL, _ timeline: Timeline, _ policy: Policy) throws {
         self.timeline = timeline
-        proof = SequenceProof(dialogs: policy.dialogs.count, prompts: policy.returns.count)
+        proof = SequenceProof(dialogs: policy.dialogs.count, prompts: policy.returns.count, held: policy.held)
         let width = Int(bounds.width), height = Int(bounds.height)
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -414,17 +516,61 @@ private func visible(_ policy: Policy, _ movie: Movie, _ timeline: Timeline,
           let win = focused(app) else { try movie.gap(); return nil }
     if let (index, button) = try dialogButton(win, bundle, policy) {
         let scene = Scene.dialog(index)
+        let hold = policy.dialogs[index].hold
+        if hold != nil && movie.clock.fresh(index) { try timeline.mark(scene.label, "held") }
         try await movie.frame(scene, app, win, policy.dialogs[index].view)
-        if movie.proof.ready(scene) {
-            guard let (again, target) = try dialogButton(win, bundle, policy), again == index,
-                  target == button, app.isActive, focused(app) == win else { throw Blocked.incomplete }
-            try movie.beforeAction(scene)
-            try check(AXUIElementPerformAction(button, kAXPressAction as CFString) == .success)
-            try timeline.mark(scene.label, "pressed")
+        // A held dialog stays unpressed until setup's line ends Terminal's text.
+        let line = hold == nil ? nil : try setupWindow(policy).flatMap { try lastLine($0.1) }
+        switch movie.clock.dialog(index, hold: hold, now: timeline.elapsed, line: line) {
+        case .expired:
+            try timeline.mark(scene.label, "expired")
+            throw Blocked.incomplete
+        case .wait:
+            return nil
+        case .press:
+            guard movie.proof.ready(scene) else { return nil }
         }
+        guard let (again, target) = try dialogButton(win, bundle, policy), again == index,
+              target == button, app.isActive, focused(app) == win else { throw Blocked.incomplete }
+        if hold != nil {
+            movie.proof.line()
+            try timeline.mark("setup-line", "visible")
+        }
+        try movie.beforeAction(scene)
+        try check(AXUIElementPerformAction(button, kAXPressAction as CFString) == .success)
+        movie.clock.pressed(index, now: timeline.elapsed)
+        try timeline.mark(scene.label, "pressed")
         return nil
     }
     let title = string(win, "AXTitle")
+    if movie.clock.owing, let setup = policy.setupTerminal {
+        // Return is owed in setup's Terminal window, and only there.
+        guard bundle == setupApp, title == setup.title else {
+            try movie.gap()
+            if let (terminal, window) = setupWindow(policy) {
+                terminal.activate()
+                try check(AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success)
+            }
+            return nil
+        }
+        switch movie.clock.answer(now: timeline.elapsed, line: try lastLine(win)) {
+        case .expired:
+            try timeline.mark(Scene.setup.label, "expired")
+            throw Blocked.incomplete
+        case .wait:
+            try movie.gap()
+            return nil
+        case .press:
+            try await movie.frame(.setup, app, win, setup.view)
+            guard movie.proof.ready(.setup) else { return nil }
+            try check(try lastLine(win) == setupLine && string(win, "AXTitle") == setup.title)
+            try movie.beforeAction(.setup)
+            try pressReturn(app, win)
+            movie.clock.returned()
+            try timeline.mark(Scene.setup.label, "pressed")
+            return .setup
+        }
+    }
     if bundle == policy.browser {
         if let (url, bound) = try loaded(win) {
             try check(bound && policy.routes.matches(url, policy.routes.page))
@@ -516,15 +662,70 @@ private func drive(_ policy: Policy, _ movie: Movie, _ timeline: Timeline, _ can
     throw Blocked.incomplete
 }
 
+// The hidden story runs setup as the helper's own child, in asciinema's
+// private PTY. The delayed one has Terminal open setup.command, so setup
+// has a real terminal; its exit status comes back through raw/terminal.exit.
+private final class SetupRun {
+    let process = Process()
+    let root: URL, raw: URL
+    let delayed: Bool
+    init(_ root: URL, delayed: Bool) {
+        self.root = root
+        raw = root.appendingPathComponent("raw")
+        self.delayed = delayed
+    }
+    private var exitFile: URL { raw.appendingPathComponent("terminal.exit") }
+    func start(_ marker: String) throws {
+        guard delayed else {
+            process.currentDirectoryURL = root
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["guest.sh", "record"]
+            process.environment = ["HOME": home.path, "USER": "walk", "LOGNAME": "walk", "SHELL": "/bin/zsh",
+                                   "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "WALK_GUEST_RUN": root.path, "WALK_GUEST_MARKER": marker]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            return try process.run()
+        }
+        let command = root.appendingPathComponent("setup.command")
+        try Data(setupCommand(root: root.path, home: home.path, marker: marker).utf8).write(to: command, options: .withoutOverwriting)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
+        let open = Process()
+        open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        open.arguments = ["-b", setupApp, command.path]
+        open.standardOutput = FileHandle.nullDevice
+        open.standardError = FileHandle.nullDevice
+        try open.run()
+        open.waitUntilExit()
+        try check(open.terminationStatus == 0)
+    }
+    var running: Bool { delayed ? !fm.fileExists(atPath: exitFile.path) : process.isRunning }
+    func passed() throws -> Bool {
+        guard delayed else { return process.terminationReason == .exit && process.terminationStatus == 0 }
+        return try text(exitFile) == "0"
+    }
+    func stop() {
+        guard delayed else {
+            if process.isRunning { process.terminate() }
+            return
+        }
+        // The .command shell leads its own process group in Terminal.
+        if !fm.fileExists(atPath: exitFile.path), let pid = try? text(raw.appendingPathComponent("terminal.pid")),
+           let leader = Int32(pid), leader > 1 {
+            kill(-leader, SIGTERM)
+        }
+    }
+}
+
 @available(macOS 14.0, *)
-private func story(_ root: URL, _ marker: String, _ policy: Policy) async throws {
+private func story(_ root: URL, _ marker: String, _ policy: Policy, delayed: Bool) async throws {
     let raw = root.appendingPathComponent("raw")
     let output = root.appendingPathComponent("finalized")
     try fm.createDirectory(at: raw, withIntermediateDirectories: false)
     try fm.createDirectory(at: output, withIntermediateDirectories: false)
     let timeline = Timeline(output.appendingPathComponent("steps.tsv"))
     let ready = output.appendingPathComponent("READY")
-    let process = Process()
+    let setup = SetupRun(root, delayed: delayed)
     let file = raw.appendingPathComponent("video.mp4")
     var recording: Movie?
     do {
@@ -536,28 +737,24 @@ private func story(_ root: URL, _ marker: String, _ policy: Policy) async throws
         try check(fm.isReadableFile(atPath: config.appendingPathComponent("entitlement").path))
         try desktopReady()
         try Data().write(to: raw.appendingPathComponent("authorized"))
-        process.currentDirectoryURL = root
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["guest.sh", "record"]
-        process.environment = ["HOME": home.path, "USER": "walk", "LOGNAME": "walk", "SHELL": "/bin/zsh",
-                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "WALK_GUEST_RUN": root.path, "WALK_GUEST_MARKER": marker]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        try timeline.mark("setup", "gap")
+        try timeline.mark("setup", delayed ? "terminal" : "gap")
         let movie = try Movie(file, timeline, policy)
         recording = movie
-        try process.run()
-        while process.isRunning {
+        try setup.start(marker)
+        while setup.running {
             try check(timeline.elapsed < 1450)
             try await Task.sleep(nanoseconds: 90_000_000)
             try timeline.progress(raw)
             if timeline.prepared {
                 _ = try await visible(policy, movie, timeline, promptIndex: 0, allowReturn: false)
             }
+            if movie.clock.overdue(timeline.elapsed) {
+                try timeline.mark("hold", "expired")
+                throw Blocked.incomplete
+            }
         }
         try timeline.progress(raw)
-        try check(timeline.prepared && process.terminationReason == .exit && process.terminationStatus == 0)
+        try check(timeline.prepared && setup.passed() && movie.clock.answered == delayed && !movie.clock.owing)
         let (actual, versions) = try observed(root, pins)
         try timeline.mark("setup-and-shared-checks", "passed")
         var observation = try await drive(policy, movie, timeline, actual)
@@ -570,7 +767,7 @@ private func story(_ root: URL, _ marker: String, _ policy: Policy) async throws
         try timeline.mark("handoff", result)
         try Data().write(to: ready, options: .atomic)
     } catch {
-        if process.isRunning { process.terminate() }
+        setup.stop()
         try? fm.removeItem(at: output.appendingPathComponent("identity.json"))
         // Keep only the successfully encoded prefix of approved frames. Never
         // promote raw capture or create a success identity on this path.
@@ -595,12 +792,13 @@ private func serve() async throws {
     defer { try? status.write(to: reply, atomically: true, encoding: .utf8) }
     try check(try text(config.appendingPathComponent("marker")) == request.marker)
     let policy = try JSONDecoder().decode(Policy.self, from: Data(contentsOf: config.appendingPathComponent("expectations.json")))
-    try policy.validate()
+    // A probe checks the policy for the story it was written for.
+    try policy.validate(delayed: request.directory == nil ? !policy.held.isEmpty : request.delayed)
     try desktopReady()
     if let path = request.directory {
         let root = URL(fileURLWithPath: path).resolvingSymlinksInPath()
         try check(root.deletingLastPathComponent().path == home.path && exact(root.lastPathComponent, "walk-[a-f0-9]{32}"))
-        try await story(root, request.marker, policy)
+        try await story(root, request.marker, policy, delayed: request.delayed)
     }
     status = "ok"
 }
