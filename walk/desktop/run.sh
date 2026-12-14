@@ -18,6 +18,10 @@ import tempfile
 import time
 import uuid
 
+# new-to-kempt-delayed runs setup in a visible Terminal window and holds
+# Chrome's prompt until setup asks for Return.
+STORIES = ('new-to-kempt', 'new-to-kempt-delayed')
+
 
 def require(ok):
     if not ok:
@@ -129,14 +133,15 @@ def cleanup(name, vm, base):
 
 
 def main():
-    require(len(sys.argv) == 5 and sys.argv[2] == 'new-to-kempt')
+    require(len(sys.argv) == 5 and sys.argv[2] in STORIES)
+    story = sys.argv[2]
     desktop = Path(sys.argv[1]).resolve().parent
     candidate, output = map(Path, sys.argv[3:])
     spare = Path(os.environ['WALK_SPARE'])
     require(spare.is_absolute())
     private(spare)
     private(output)
-    run = Path(tempfile.mkdtemp(prefix='new-to-kempt-', dir=output.resolve()))
+    run = Path(tempfile.mkdtemp(prefix=story + '-', dir=output.resolve()))
     print('Private run:', run, flush=True)
     data = payload(desktop, candidate, run)
     config = json.loads(read(spare/'spare.json'))
@@ -195,7 +200,7 @@ def main():
         step = 'story'
         dispatched = True
         call(*ssh, f'umask 077 && mkdir {name} && cd {name} && tar -xf - && '
-             f'sh guest.sh new-to-kempt {marker}', data=data, output=sp.DEVNULL, timeout=1800)
+             f'sh guest.sh {story} {marker}', data=data, output=sp.DEVNULL, timeout=1800)
         passed = True
     finally:
         failed_at = step

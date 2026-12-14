@@ -66,6 +66,71 @@ reject { $0.destination = expected.provider + "/other" }
 reject { $0.candidate.build = String(repeating: "e", count: 64) }
 reject { $0.video = false }
 reject { $0.sequence = stills }
+// The delayed story: a held dialog waits for setup's Return line in Terminal.
+func held(_ why: String) -> Never { print("FAIL: " + why); exit(1) }
+if !validHold(nil) || !validHold(90) || validHold(0) || validHold(-1) || validHold(holdLimit + 1) || validHold(.nan) {
+    held("hold bound not checked")
+}
+var clock = HoldClock()
+if clock.dialog(1, hold: nil, now: 0, line: nil) != .press { held("dialog with no hold not pressed at once") }
+clock.pressed(1, now: 0)
+if clock.owing { held("dialog with no hold owes Return") }
+for (now, line) in [(1.0, nil), (30.0, "Installing kempt"), (61.0, "Finish Chrome's prompts")] as [(Double, String?)] {
+    if clock.dialog(0, hold: 60, now: now, line: line) != .wait || clock.overdue(now) { held("held dialog pressed before setup's line") }
+}
+if clock.dialog(0, hold: 60, now: 60.5, line: setupLine) != .press { held("held dialog not pressed once the line came") }
+clock.pressed(0, now: 60.5)
+if !clock.owing || clock.answer(now: 61, line: "other") != .wait || clock.answer(now: 61, line: setupLine) != .press {
+    held("Return not owed after the held press")
+}
+clock.returned()
+if clock.owing || !clock.answered { held("Return answered twice") }
+var again = HoldClock()
+_ = again.dialog(0, hold: 60, now: 0, line: setupLine)
+again.pressed(0, now: 0)
+again.returned()
+if again.fresh(0) || again.dialog(0, hold: 60, now: 100, line: nil) != .press || again.overdue(100) { held("pressed dialog held again") }
+var late = HoldClock()
+_ = late.dialog(0, hold: 60, now: 1, line: nil)
+if late.dialog(0, hold: 60, now: 61.5, line: nil) != .expired || !late.overdue(61.5) { held("line never came but the hold did not fail") }
+var stalled = HoldClock()
+_ = stalled.dialog(0, hold: 60, now: 1, line: setupLine)
+stalled.pressed(0, now: 2)
+if stalled.answer(now: 63, line: nil) != .expired || !stalled.overdue(63) || stalled.answered { held("Return never pressed but passed") }
+func delayed(line: Bool = true, answer: Bool = true) -> SequenceProof {
+    var proof = SequenceProof(dialogs: 1, prompts: 1, held: [0])
+    var now = 0.0
+    func show(_ scene: Scene) { for _ in 0..<5 { now += 0.15; proof.frame(scene, at: now) } }
+    show(.dialog(0))
+    if line { proof.line() }
+    now += 0.05
+    proof.action(.dialog(0), at: now)
+    proof.gap()
+    if answer {
+        show(.setup)
+        now += 0.05
+        proof.action(.setup, at: now)
+        proof.gap()
+    }
+    for scene in [Scene.terminalOpening, .prompt(0), .pageOpening, .page, .terminal] {
+        show(scene)
+        now += 0.05
+        if scene == .prompt(0) { proof.action(scene, at: now) }
+        proof.gap()
+    }
+    return proof
+}
+if !delayed().complete { held("delayed sequence not proven") }
+if delayed(line: false).complete { held("held dialog pressed with no line seen") }
+if delayed(answer: false).complete { held("delayed sequence passed without Return in Terminal") }
+var returnFirst = SequenceProof(dialogs: 1, prompts: 0, held: [0])
+for step in 1...5 { returnFirst.frame(.setup, at: Double(step) * 0.15) }
+returnFirst.action(.setup, at: 0.8)
+if returnFirst.valid { held("Return pressed before the held dialog") }
+if SequenceProof(dialogs: 1, prompts: 1).complete != false || sequence().complete != true { held("undelayed proof changed") }
+let command = setupCommand(root: "/Users/walk/walk-0123", home: "/Users/walk", marker: "fixture")
+if !command.contains("/usr/bin/env -i ") || !command.contains("guest.sh record-delayed") ||
+    command.contains("WALK_PERSON") || command.contains("CI=") { held("delayed setup environment still marked as a walk") }
 guard let result = verdict(good), result == "Sign-in reached, completion not tested." else { exit(1) }
 print(result)
 SWIFT
@@ -132,7 +197,7 @@ elif cmd.endswith('ssh'):
         print('other ready' if mode == 'wrong' else 'fixture dark' if mode == 'dark' else 'fixture ready')
     elif 'tar -x' in remote:
         log('dispatch')
-        assert remote.endswith('sh guest.sh new-to-kempt fixture')
+        assert remote.endswith('sh guest.sh ' + os.environ['STORY'] + ' fixture')
         with tarfile.open(mode='r|', fileobj=sys.stdin.buffer) as bundle:
             assert sorted(m.name for m in bundle) == ['guest.sh','kempt_darwin_arm64.tar.gz','lib.sh','pins.json','setup.sh']
         log('received')
@@ -162,7 +227,8 @@ run() {
     : > "$root/events"
     rm -f "$root/stop"
     rc=0
-    env -i PATH="$root/bin" WALK_SPARE="$root/spare" CASE="$1" /bin/sh "$root/desktop/run.sh" new-to-kempt "$root/candidate" "$root/out" > "$root/result" 2>&1 || rc=$?
+    story=${2:-new-to-kempt}
+    env -i PATH="$root/bin" WALK_SPARE="$root/spare" CASE="$1" STORY="$story" /bin/sh "$root/desktop/run.sh" "$story" "$root/candidate" "$root/out" > "$root/result" 2>&1 || rc=$?
     if [ "$1" = success ]; then [ "$rc" = 0 ] || fail 'clean run failed'
     else [ "$rc" != 0 ] || fail "$1 passed"; fi
 }
@@ -193,6 +259,24 @@ list' ] || fail 'guest failure did not collect before verified cleanup'
 grep -qx 'safe steps.tsv' "$root"/out/*/steps.tsv || fail 'safe record lost'
 run success
 grep -qx isolated-launch "$root/events" || fail 'guest launch was not isolated'
+run success new-to-kempt-delayed
+grep -qx isolated-launch "$root/events" || fail 'delayed story was not isolated'
+run unknown updating
+if grep -qx clone "$root/events"; then fail 'started an unknown desktop story'; fi
+# The delayed story's setup sees neither walk marker; the walk keeps its own.
+sed -n '/^setup_unmarked() {$/,/^}$/p' walk/desktop/guest.sh > "$root/unmarked.sh"
+[ -s "$root/unmarked.sh" ] || fail 'no unmarked setup environment'
+# shellcheck disable=SC2016
+env -i PATH=/usr/bin:/bin WALK_PERSON=guest CI=true /bin/sh -c '. "$1" && setup_unmarked env > "$2" && env > "$3"' \
+    sh "$root/unmarked.sh" "$root/during" "$root/after" || fail 'unmarked setup failed'
+if grep -Eq '^(WALK_PERSON|CI)=' "$root/during"; then fail 'delayed setup still marked as a walk'; fi
+grep -qx WALK_PERSON=guest "$root/after" || fail 'walk lost its person after setup'
+# Only the delayed story leaves the hidden terminal.
+for line in '    record) walk_record_terminal ;;' '    record-delayed) walk_record_visible ;;' \
+    '    inside) run_setup_line ;;' '    inside-delayed) setup_unmarked run_setup_line ;;'; do
+    grep -Fxq "$line" walk/desktop/guest.sh || fail "guest story path missing: $line"
+done
+[ "$(grep -E 'run_setup_line|walk_record_(terminal|visible)' walk/desktop/guest.sh | grep -Evc '^ *#|\(\) \{$')" = 4 ] || fail 'setup runs outside the two story paths'
 printf changed > "$root/candidate/setup.sh"
 run changed
 [ ! -s "$root/events" ] || fail 'accepted changed setup'

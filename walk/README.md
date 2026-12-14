@@ -316,14 +316,19 @@ host only, the release-agent interface is:
 
 ```sh
 sh walk/desktop/run.sh new-to-kempt <candidate-dir> <private-output-dir>
+sh walk/desktop/run.sh new-to-kempt-delayed <candidate-dir> <private-output-dir>
 ```
+
+`new-to-kempt-delayed` is the same story with setup in a visible Terminal
+window and Chrome's first prompt held; see
+[Delayed Chrome approval](#delayed-chrome-approval).
 
 The controller checks the host and stopped inventory, acquires exclusive
 ownership via `WALK_SPARE/active`, and boots a uniquely named clone. It
 allows three minutes for guest discovery and readiness and 30 minutes for
 the story. Only after pinned SSH, marker, display and sole-running-clone
 checks does it send `lib.sh`, `guest.sh` and the three candidate files to a
-new private guest directory. `sh guest.sh new-to-kempt <marker>` runs there, never
+new private guest directory. `sh guest.sh <story> <marker>` runs there, never
 on the host. The guest must publish only safe, immutable files under
 `finalized/`, writing `READY` last. Even on failure the host requests only
 `steps.tsv`, `identity.json` and `video.mp4` after that marker. Missing files
@@ -373,7 +378,9 @@ window, prompt or safe area cannot be verified independently, do not run.
 | `routes.provider` | Exact HTTPS origin and encoded path of the visible handoff. No user info, query or fragment. An installer URL is not sign-in evidence. |
 | `routes.page` | Exact loopback scheme, host, port and path for the intended session page. The loaded front browser web area must also show the exact static session label `subaud-start/start`. A dynamic route that cannot be pinned ahead of time blocks the walk. |
 | `browser`, `terminalTitle` | Browser bundle ID and exact Ghostty window title containing `subaud-start/start`. The terminal must expose its text through Accessibility. |
-| `dialogs` | Every expected first-launch dialog, as `{bundle,title,button,view}`. Require an exact match and the approved prompt in view before pressing its button. Never approve authentication, private input or permission bypasses. |
+| `dialogs` | Every expected first-launch dialog, as `{bundle,title,button,view}`, with an optional `hold`. Require an exact match and the approved prompt in view before pressing its button. Never approve authentication, private input or permission bypasses. |
+| `dialogs[].hold` | Delayed story only: seconds (more than 0, at most 600) the dialog stays unpressed waiting for setup's Return line in Terminal; the same bound then applies to pressing Return. A dialog without it is pressed as soon as its frames are proven. A hold in the other story's policy blocks it. |
+| `setupTerminal` | Delayed story only, required there: `{title,view}` of the Terminal window (`com.apple.Terminal`) running setup, at the moment its last line is setup's Return line. The helper titles the window `subaud setup`; record the exact title Terminal shows on the image. |
 | `returns`, `promptViews`, `agentPrompt` | Ordered exact terminal lines where Return is approved, a corresponding view for each, then the exact agent line where Return opens sign-in. Use empty arrays for no preliminary Returns. No input or capture after this transition. |
 | `terminalOpening`, `pageOpening` | Each `{title,view}` describes the opening window **before** the settled session. The browser must already identify the pinned session URL while loading. Missing this interval blocks proof. |
 | `terminalView`, `pageView` | Approved views of the settled agent prompt and the loaded session page respectively. |
@@ -407,7 +414,39 @@ The shared setup path checks the running build; the guest also compares the
 installed binary with the pinned archive, hashes the executed setup copy and
 checks the final starter checkout without pre-installing a starter.
 
-`sh walk/desktop/tests.sh handoff` exercises the decision only with synthetic
-observations and no desktop frameworks. `sh -n walk/desktop/guest.sh` and
+### Delayed Chrome approval
+
+`new-to-kempt-delayed` records what a new person sees when they don't answer
+Chrome's automation prompt in time: cast's window request times out (-1712),
+setup prints `Finish Chrome's prompts, then press Return to open the
+session.` and waits, the person approves and presses Return, and the same
+`subaud-start/start` session opens in Ghostty with its page.
+
+- The helper writes `setup.command` in the run directory and opens it in
+  Terminal, so setup has a real terminal. It runs `guest.sh record-delayed`
+  with an environment built from nothing; asciinema records without
+  `--headless`, so Terminal's keys reach setup's read from `/dev/tty`, and
+  `WALK_PERSON` and `CI` are left out of setup's own environment (the walk
+  keeps them). `setup-out.txt`, the shared checks and the versions are
+  collected as for `new-to-kempt`. The other story keeps the hidden terminal.
+- Prepare a separate `expectations.json` for this story: Chrome's prompt
+  with a `hold`, and `setupTerminal`. The helper refuses it for
+  `new-to-kempt`, and refuses a policy without a hold for this story.
+- A held dialog stays unpressed until setup's line is the last line of the
+  Terminal window's text, read through Accessibility without focusing it.
+  Then it is pressed, Terminal is brought forward if needed, and Return is
+  pressed only while that window is focused and still ends with the line.
+  If the line or the Return doesn't come within `hold`, the story is
+  incomplete, never passed.
+- `steps.tsv` shows the order: `dialog-<n> held`, `setup-line visible`,
+  `dialog-<n> pressed`, `terminal-setup visible`, `terminal-setup pressed`,
+  then the Ghostty and page scenes; an expired hold is marked `expired`. The
+  frame proof refuses a held press with no line seen, a Return before the
+  held press, and a Ghostty opening before the Return.
+
+`sh walk/desktop/tests.sh handoff` exercises the decision and the holds only
+with synthetic observations and no desktop frameworks; `lifecycle` also checks
+that only the delayed story leaves the hidden terminal and that its setup
+sees neither walk marker. `sh -n walk/desktop/guest.sh` and
 `swiftc -typecheck walk/desktop/Guest.swift` check the guest sources. These
 checks establish neither a working UI nor safe live capture.

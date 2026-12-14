@@ -5,7 +5,9 @@ set -eu
 umask 077
 case ${1-} in
     new-to-kempt) exec /usr/local/libexec/walk-guest submit "${2:?guest marker required}" ;;
-    record|inside) ;;
+    # The helper opens Terminal and runs record-delayed there.
+    new-to-kempt-delayed) exec /usr/local/libexec/walk-guest submit "${2:?guest marker required}" delayed ;;
+    record|inside|record-delayed|inside-delayed) ;;
     *) exit 2 ;;
 esac
 [ "${WALK_GUEST_RUN:?}" = "$PWD" ] || exit 1
@@ -24,17 +26,51 @@ export WALK_EVIDENCE WALK_NODE WALK_ASCIINEMA WALK_BUILD WALK_SETUP_FILE WALK_BU
 # GitHub's setup failure diagnostics include an unfiltered screenshot and
 # keychain inspection. Only the helper may capture anything on the desktop.
 walk_after_setup_failed() { :; }
-if [ "$1" = record ]; then
-    walk_begin
-    SUBAUD_TOKEN=$(cat /usr/local/etc/walk/entitlement)
-    [ -n "$SUBAUD_TOKEN" ] || exit 1
-    prepare_token
-    walk_record_terminal
-    exit 0
-fi
 
-# walk_record_terminal re-enters here under asciinema's private PTY.
-run_setup_line
+# The delayed story's terminal is Terminal's own window: asciinema runs
+# without --headless, so the Return typed there reaches setup's read from
+# /dev/tty. Its transcript isn't printed again into that window.
+walk_record_visible() {
+    rc=0
+    "$WALK_ASCIINEMA" rec --quiet --return --overwrite \
+        --title "walk: $WALK_PERSON on $WALK_SYSTEM" \
+        -c "sh '$WALK_SELF' inside-delayed" "$WALK_EVIDENCE/terminal.cast" || rc=$?
+    "$WALK_ASCIINEMA" convert --overwrite "$WALK_EVIDENCE/terminal.cast" "$WALK_EVIDENCE/terminal.txt" >/dev/null 2>&1 || :
+    walk_elapsed >"$WALK_EVIDENCE/.elapsed"
+    if [ "$rc" != 0 ] && ! grep -q '^FAIL' "$WALK_EVIDENCE/steps.tsv"; then
+        walk_record FAIL walk "the walk stopped (exit $rc) before a step said why"
+    fi
+    return "$rc"
+}
+
+# setup_unmarked <command...>: setup.sh asks for Return only when neither
+# WALK_PERSON nor CI is in its environment. This shell keeps WALK_PERSON;
+# the command's children see neither.
+setup_unmarked() {
+    walk_person=$WALK_PERSON
+    unset WALK_PERSON CI
+    WALK_PERSON=$walk_person
+    "$@"
+    export WALK_PERSON
+}
+
+case $1 in
+    record|record-delayed)
+        walk_begin
+        SUBAUD_TOKEN=$(cat /usr/local/etc/walk/entitlement)
+        [ -n "$SUBAUD_TOKEN" ] || exit 1
+        prepare_token
+        ;;
+esac
+# The record paths re-enter as inside under asciinema's PTY: hidden, or for
+# the delayed story inside the visible Terminal window.
+case $1 in
+    record) walk_record_terminal ;;
+    record-delayed) walk_record_visible ;;
+    inside) run_setup_line ;;
+    inside-delayed) setup_unmarked run_setup_line ;;
+esac
+case $1 in record*) exit 0 ;; esac
 [ -s "$WALK_EVIDENCE/setup-out.txt" ] || exit 1
 check_kempt
 check_tools
