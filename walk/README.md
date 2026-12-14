@@ -268,3 +268,146 @@ new-to-kempt with a build of kempt, muster and cast. The core tools' repos are
 private, so that build is a stand-in made in the same run: their latest
 releases repacked with the commit stamp changed to the pull request's, the
 darwin binaries signed ad hoc as go build signs them.
+
+## Private release walk on a designated Mac
+
+`desktop/run.sh` is a host controller, not a GitHub action. It is **not ready
+for live use** until the guest adapter and signed helper are installed and
+separately verified. The offline check is `sh walk/desktop/tests.sh lifecycle`.
+It uses a private fixture, a synthetic guest payload and a PATH containing
+only Python and fake Tart, SSH and machine identity commands.
+
+### One-time preparation (requires separate approval)
+
+1. Have the owner designate an Apple silicon Mac as a VM host only. Get
+   approval for preparation, then separate approval before a live walk.
+   Check supported macOS, Python 3.9+ and storage for a stopped base, one
+   clone and private video. Install Tart only on the approved host. Check `tart list --format json` supplies
+   Source, Name and State and `tart run` supports `--no-graphics --no-clipboard`.
+   Use a trusted PATH and a single local Tart store. No other VM may run or
+   be managed concurrently; never share this image or its SSH host key.
+   Stop if isolation is unavailable. Never run setup, send desktop input or
+   capture the host display. Disable clipboard sharing and folder mounts.
+   Each walk runs inside a fresh disposable guest, never a host user account.
+2. Prepare a clean local macOS image with a disposable `walk` login, a
+   logged-in desktop and restricted SSH for a dedicated walk-only key.
+   No personal accounts, suite, Homebrew, product prompt approvals, shared
+   folders or forwarded credentials. Grant accessibility and capture only
+   to the signed guest helper. Its `/usr/local/libexec/walk-guest probe`
+   must report exactly `<marker> ready` on one line only after checking the
+   image marker and active login display. Make the marker unique to this
+   image. Pin its Ed25519 public host key out of band. Shut down the image.
+3. Outside git, make one owner-only directory (mode 700) for this host.
+   Set `WALK_SPARE` to its absolute path. Keep the dedicated SSH client key
+   in `identity` (mode 600, no agent) and write `spare.json` with string
+   fields `uuid` (the designated host's IOPlatformUUID), `base` (simple
+   local image name), `marker` (letters, digits, `_` or `-`) and `host_key`
+   (`ssh-ed25519` plus a space and the public key, no comment). Do not
+   derive these pins from the target at run time.
+
+### Candidate and ownership
+
+Use a trusted candidate directory with `setup.sh`, `<tool>_darwin_arm64.tar.gz`
+and `pins.json`. Its five string fields are `tool` (lowercase tool name),
+`revision` and `starter` (full lowercase 40-hex commits), `build` and `setup`
+(lowercase SHA-256 of the archive and setup script respectively). Use an
+existing private output directory (mode 700) outside git. On the approved
+host only, the release-agent interface is:
+
+```sh
+sh walk/desktop/run.sh new-to-kempt <candidate-dir> <private-output-dir>
+```
+
+The controller checks the host and stopped inventory, acquires exclusive
+ownership via `WALK_SPARE/active`, and boots a uniquely named clone. It
+allows three minutes for guest discovery and readiness and 30 minutes for
+the story. Only after pinned SSH, marker, display and sole-running-clone
+checks does it send `lib.sh`, `guest.sh` and the three candidate files to a
+new private guest directory. `sh guest.sh new-to-kempt <marker>` runs there, never
+on the host. The guest must publish only safe, immutable files under
+`finalized/`, writing `READY` last. Even on failure the host requests only
+`steps.tsv`, `identity.json` and `video.mp4` after that marker. Missing files
+cannot pass. Keep evidence private; withhold uncertain media, remove any
+exposed evidence and have the owner revoke exposed access.
+
+Only a successful clone grants permission to stop and delete that name.
+The controller checks inventory again after deletion. An unresolved clone
+blocks subsequent walks: inspect the reported name and `active` record on
+the host with the owner. After an interruption or collision never assume
+a VM belongs to this walk. Confirm ownership before any manual removal,
+verify absence and the stopped base, then clear the stale `active` record.
+A lifecycle check alone is not desktop or release proof.
+
+### New-user guest contract (unverified until the isolated guest review)
+
+Prepare these **only in the separately approved image**, never on the host:
+
+- On macOS 14 or newer, build `desktop/Guest.swift` from the reviewed revision
+  without `SYNTHETIC`. Sign it, verify its signature and install it read-only
+  as `/usr/local/libexec/walk-guest`. Register a one-shot Aqua LaunchAgent
+  `tools.subaud.walk-guest` for `walk`, with that executable and `serve` as
+  its arguments, no KeepAlive. Grant only that helper Accessibility and Screen
+  Recording. Create `~/.walk-control` empty, mode 700. SSH `probe` and `submit`
+  kickstart this agent in `gui/<uid>` and wait for a unique response; only the
+  agent checks the console, drives windows and runs the scenario. Verify these
+  prerequisites again if the binary, login session or image changes.
+- Put Node and asciinema 3 under `/usr/local/libexec/walk-tools/` as `node`
+  and `asciinema`, outside the person's PATH. Provide the guest's own
+  approved test machine entitlement through a restricted guest-only file
+  `/usr/local/etc/walk/entitlement`, provisioned separately from the payload.
+  Missing or empty access stops before setup. Never provide a provider login.
+- Under `/usr/local/etc/walk/` keep a read-only `marker` matching the host's
+  pin and a read-only `expectations.json` prepared independently of the run.
+  Both must be protected from changes by the walk login. No default routes,
+  first-use discovery or accepting the URL that appeared. Missing or invalid
+  expectations block before setup. Never put private values in this repo.
+
+Have the owner verify the following JSON fields against the **specific**
+provider's published sign-in contract, the reviewed Cast/session routing
+source and trusted, non-sensitive UI references for the installed versions.
+Record the sources and revisions privately with the image. If a route,
+window, prompt or safe area cannot be verified independently, do not run.
+
+| Field | Required evidence |
+| --- | --- |
+| `routes.provider` | Exact HTTPS origin and encoded path of the visible handoff. No user info, query or fragment. An installer URL is not sign-in evidence. |
+| `routes.page` | Exact loopback scheme, host, port and path for the intended session page. The loaded front browser web area must also show the exact static session label `subaud-start/start`. A dynamic route that cannot be pinned ahead of time blocks the walk. |
+| `browser`, `terminalTitle` | Browser bundle ID and exact Ghostty window title containing `subaud-start/start`. The terminal must expose its text through Accessibility. |
+| `dialogs` | Every expected first-launch dialog, as `{bundle,title,button,view}`. Require an exact match and the approved prompt in view before pressing its button. Never approve authentication, private input or permission bypasses. |
+| `returns`, `promptViews`, `agentPrompt` | Ordered exact terminal lines where Return is approved, a corresponding view for each, then the exact agent line where Return opens sign-in. Use empty arrays for no preliminary Returns. No input or capture after this transition. |
+| `terminalOpening`, `pageOpening` | Each `{title,view}` describes the opening window **before** the settled session. The browser must already identify the pinned session URL while loading. Missing this interval blocks proof. |
+| `terminalView`, `pageView` | Approved views of the settled agent prompt and the loaded session page respectively. |
+
+A view has `x`, `y`, `width`, `height` in window points and `hashes`, a
+nonempty list of independently approved lowercase SHA-256 digests of the
+ScreenCaptureKit image provider bytes at that size and rendering configuration.
+Review every variant outside the walk. Each digest belongs to only one scene.
+The rectangle must show the window context and relevant prompt or session,
+cover at least 75% of window width and 50% of height, and exclude browser
+chrome, private fields and credentials. If that's impossible, stop. Never
+learn safe pixels from a candidate.
+
+After test entitlement preparation, the helper checks the front window on
+each polling tick (90 ms plus processing). It acquires a fresh window-filtered
+frame during approved intervals, checks its digest before encoding and places
+it at its guest position on a black canvas the size of the guest display.
+No other desktop pixels enter the movie. Timestamps are elapsed capture times,
+not artificial holds. Black intervals and `gap` rows mark suspended capture.
+Each opening needs at least two frames over 80 ms before its settled window;
+each settled window and expected prompt needs at least four consecutive frames
+over 450 ms, with no gap over 500 ms. The prompt must precede its action.
+Unknown pixels stop the walk. On failure a finalized safe prefix, when
+available, accompanies the incomplete step record; it cannot prove success.
+
+`steps.tsv` is elapsed milliseconds, step and outcome. `identity.json` holds
+the checked pins, numeric tool versions and “Sign-in reached, completion not
+tested.” `video.mp4` is published only after the encoder finishes. The private
+terminal cast, setup output and raw diagnostics stay in the disposable clone.
+The shared setup path checks the running build; the guest also compares the
+installed binary with the pinned archive, hashes the executed setup copy and
+checks the final starter checkout without pre-installing a starter.
+
+`sh walk/desktop/tests.sh handoff` exercises the decision only with synthetic
+observations and no desktop frameworks. `sh -n walk/desktop/guest.sh` and
+`swiftc -typecheck walk/desktop/Guest.swift` check the guest sources. These
+checks establish neither a working UI nor safe live capture.
