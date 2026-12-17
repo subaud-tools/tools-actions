@@ -55,7 +55,7 @@ jobs:
           printf 'tag=%s\ntool=%s\nversion=%s\nprerelease=%s\n' "$tag" "$tool" "$version" "$prerelease" >> "$GITHUB_OUTPUT"
       - env: { TOOL: "${{ steps.rel.outputs.tool }}" }
         run: bash release/build-bundle.sh "$TOOL" build/bundle.tar.gz
-      - uses: subaud-tools/tools-actions/setup-release@v0.29.0
+      - uses: subaud-tools/tools-actions/setup-release@v0.29.1
         with:
           bundle: build/bundle.tar.gz
           tool: ${{ steps.rel.outputs.tool }}

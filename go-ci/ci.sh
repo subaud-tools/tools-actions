@@ -80,6 +80,9 @@ race=(); [ "${RACE:-true}" = true ] && race=(-race)
 # -count=1: a required gate must run every test. A warm build cache (setup-go's,
 # or yours locally) enables Go's test-result cache, which replays a passing
 # package's earlier result as "(cached)" instead of running its tests.
+# Only the scratch dir made below is ever deleted, never one named in the
+# caller's environment.
+gtmp=""
 if [ ! -f go-test-groups.txt ]; then
   # shellcheck disable=SC2086
   go test -count=1 ${race[@]+"${race[@]}"} $pkgs
@@ -188,7 +191,7 @@ else
         echo "::warning::go-ci: ${d##*/} group ${g_name[$i]}: its files have no tests; nothing to run"; continue
       fi
       ( s=$SECONDS; rc=0
-        cd "$d" && "$bin" -test.count=1 -test.timeout=10m -test.run "${g_run[$i]}" > "$gtmp/g$i.log" 2>&1 || rc=$?
+        cd "$d" && "$bin" -test.paniconexit0 -test.count=1 -test.timeout=10m -test.run "${g_run[$i]}" > "$gtmp/g$i.log" 2>&1 || rc=$?
         echo "$rc $((SECONDS-s))" > "$gtmp/g$i.rc" ) &
       pids+=("$i:$!")
     done
