@@ -2,7 +2,9 @@
 # The family Go gate, in order: skills (every tracked SKILL.md loads in pi),
 # gofmt, go vet, golangci-lint (config verified
 # first, because a config golangci-lint cannot parse falls back silently and
-# lints nothing), go test (-race, -count=1: never cached), and a CGO_ENABLED=0 build per release target.
+# lints nothing), go test (-race, -count=1: never cached; a package listed in
+# the repo's go-test-groups.txt runs as groups side by side), and a
+# CGO_ENABLED=0 build per release target.
 #
 # Env: PACKAGES (default ./..., minus anything under node_modules), RACE (true|false), TARGETS, FAMILY_CONFIG
 #      (used when the repo has no .golangci.yml/.golangci.yaml), SKIP_LINT,
@@ -78,12 +80,139 @@ race=(); [ "${RACE:-true}" = true ] && race=(-race)
 # -count=1: a required gate must run every test. A warm build cache (setup-go's,
 # or yours locally) enables Go's test-result cache, which replays a passing
 # package's earlier result as "(cached)" instead of running its tests.
-# shellcheck disable=SC2086
-go test -count=1 ${race[@]+"${race[@]}"} $pkgs
-end
+if [ ! -f go-test-groups.txt ]; then
+  # shellcheck disable=SC2086
+  go test -count=1 ${race[@]+"${race[@]}"} $pkgs
+  end
+else
+  # go-test-groups.txt: a package too slow for Go's 600s per-package limit runs
+  # as groups of its test files, side by side, each group its own process (a
+  # package's tests may share process-wide state, so groups never share one).
+  # Format:
+  #   [<package dir>]
+  #   <group name>: <file pattern> ...
+  # with # comments. Every *_test.go in a grouped package is in exactly one
+  # group, and every pattern matches a test file, or the gate fails here.
+  gtmp="$(mktemp -d)"; trap 'rm -rf "$gtmp"' EXIT
+  g_dir=(); g_name=(); g_pats=(); dirs=(); dir=""; n=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n+1)); line="${line%%#*}"
+    line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$line" ] || continue
+    if [[ "$line" =~ ^\[(.+)\]$ ]]; then
+      dir="${BASH_REMATCH[1]%/}"; case "$dir" in .|./*) ;; *) dir="./$dir" ;; esac
+      [ -d "$dir" ] || { echo "::error::go-ci: go-test-groups.txt:$n: no directory $dir"; exit 1; }
+      for d in ${dirs[@]+"${dirs[@]}"}; do
+        [ "$d" != "$dir" ] || { echo "::error::go-ci: go-test-groups.txt:$n: $dir listed twice"; exit 1; }
+      done
+      dirs+=("$dir")
+    elif [[ "$line" == *:* ]]; then
+      [ -n "$dir" ] || { echo "::error::go-ci: go-test-groups.txt:$n: a group before any [<package dir>]"; exit 1; }
+      name="$(printf '%s' "${line%%:*}" | sed 's/[[:space:]]*$//')"; pats="${line#*:}"
+      [ -n "$name" ] && [ -n "${pats// /}" ] || { echo "::error::go-ci: go-test-groups.txt:$n: a group needs a name and file patterns"; exit 1; }
+      g_dir+=("$dir"); g_name+=("$name"); g_pats+=("$pats")
+    else
+      echo "::error::go-ci: go-test-groups.txt:$n: not [<package dir>] or <group>: <patterns>: $line"; exit 1
+    fi
+  done < go-test-groups.txt
+
+  # The check, before any test runs: each test file in one group exactly, and
+  # each pattern matching at least one test file. Each group's -run pattern is
+  # built from its files' test, fuzz and example function names.
+  bad=0; g_run=()
+  for d in ${dirs[@]+"${dirs[@]}"}; do
+    files=(); for f in "$d"/*_test.go; do [ -f "$f" ] && files+=("${f##*/}"); done
+    [ "${#files[@]}" -gt 0 ] || { echo "::error::go-ci: go-test-groups.txt: $d has no test files"; bad=1; continue; }
+    for f in "${files[@]}"; do
+      in=""; c=0
+      for i in "${!g_dir[@]}"; do
+        [ "${g_dir[$i]}" = "$d" ] || continue
+        set -f; read -r -a pa <<< "${g_pats[$i]}"; set +f
+        for p in "${pa[@]}"; do
+          # shellcheck disable=SC2053  # a pattern on purpose
+          if [[ "$f" == $p ]]; then in="$in${in:+; }${g_name[$i]}"; c=$((c+1)); break; fi
+        done
+      done
+      [ "$c" -ne 0 ] || { echo "::error::go-ci: $d/$f is in no group of go-test-groups.txt"; bad=1; }
+      [ "$c" -le 1 ] || { echo "::error::go-ci: $d/$f is in more than one group of go-test-groups.txt: $in"; bad=1; }
+    done
+  done
+  for i in "${!g_dir[@]}"; do
+    d="${g_dir[$i]}"; names=()
+    set -f; read -r -a pa <<< "${g_pats[$i]}"; set +f
+    for p in "${pa[@]}"; do
+      hit=0
+      for f in "$d"/*_test.go; do
+        # shellcheck disable=SC2053
+        [ -f "$f" ] && [[ "${f##*/}" == $p ]] || continue
+        hit=1
+        while IFS= read -r t; do [ "$t" = TestMain ] || names+=("$t"); done \
+          < <(sed -nE 's/^func ((Test|Fuzz|Example)[A-Za-z0-9_]*)\(.*/\1/p' "$f")
+      done
+      [ "$hit" -eq 1 ] || { echo "::error::go-ci: go-test-groups.txt: $d group ${g_name[$i]}: $p matches no test file"; bad=1; }
+    done
+    if [ "${#names[@]}" -gt 0 ]; then g_run+=("^($(IFS='|'; echo "${names[*]}"))\$"); else g_run+=(""); fi
+  done
+  [ "$bad" -eq 0 ] || exit 1
+
+  # The other packages: one go test, as without groups, beside the groups.
+  # shellcheck disable=SC2086  # PACKAGES is a list
+  listed="$(go list -e -f '{{.Dir}}' $pkgs)"
+  rest=()
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    p="$(printf '%s' "$p" | sed "s#^$PWD\$#.#; s#^$PWD/#./#")"; p="${p%/}"
+    case "$p" in .|./*|/*) ;; *) p="./$p" ;; esac
+    keep=1; for d in "${dirs[@]}"; do [ "$p" != "$d" ] || keep=0; done
+    [ "$keep" -eq 0 ] || rest+=("$p")
+  done <<< "$listed"
+  rest_pid=""
+  if [ "${#rest[@]}" -gt 0 ]; then
+    ( go test -count=1 ${race[@]+"${race[@]}"} "${rest[@]}" > "$gtmp/rest.log" 2>&1; echo $? > "$gtmp/rest.rc" ) &
+    rest_pid=$!
+  fi
+
+  # Each grouped package's test binary, built once, run once per group from
+  # the package's directory, all groups at once. A binary run directly has no
+  # default timeout (go test's is 10m), so each group gets go test's.
+  pids=(); build_failed=0
+  for k in "${!dirs[@]}"; do
+    d="${dirs[$k]}"; bin="$gtmp/pkg$k.test"
+    echo "go-ci: building $d's test binary"
+    if ! go test -count=1 ${race[@]+"${race[@]}"} -c -o "$bin" "$d"; then
+      echo "::error::go-ci: building $d's tests failed"; build_failed=1; continue
+    fi
+    for i in "${!g_dir[@]}"; do
+      [ "${g_dir[$i]}" = "$d" ] || continue
+      if [ -z "${g_run[$i]}" ]; then
+        echo "::warning::go-ci: ${d##*/} group ${g_name[$i]}: its files have no tests; nothing to run"; continue
+      fi
+      ( s=$SECONDS; rc=0
+        cd "$d" && "$bin" -test.count=1 -test.timeout=10m -test.run "${g_run[$i]}" > "$gtmp/g$i.log" 2>&1 || rc=$?
+        echo "$rc $((SECONDS-s))" > "$gtmp/g$i.rc" ) &
+      pids+=("$i:$!")
+    done
+  done
+  end
+
+  failed=$build_failed
+  if [ -n "$rest_pid" ]; then
+    wait "$rest_pid" || true
+    echo "::group::go test (packages not in go-test-groups.txt)"; cat "$gtmp/rest.log"; end
+    [ "$(cat "$gtmp/rest.rc" 2>/dev/null)" = 0 ] || { echo "::error::go-ci: go test failed"; failed=1; }
+  fi
+  for e in ${pids[@]+"${pids[@]}"}; do
+    i="${e%%:*}"; wait "${e#*:}" || true
+    read -r rc secs < "$gtmp/g$i.rc" || { rc=1; secs="?"; }
+    label="${g_dir[$i]##*/}: ${g_name[$i]}"
+    echo "::group::$label (${secs}s)"; cat "$gtmp/g$i.log"; end
+    [ "$rc" = 0 ] || { echo "::error::go-ci: test group $label failed (exit $rc)"; failed=1; }
+  done
+  [ "$failed" -eq 0 ] || exit 1
+fi
 
 step "cross-build"
-out="$(mktemp -d)"; trap 'rm -rf "$out"' EXIT
+out="$(mktemp -d)"; trap 'rm -rf "$out" ${gtmp:+"$gtmp"}' EXIT
 # -o <dir>/ builds every main package into a scratch dir (never the tree), but
 # refuses a package set with no main package ("no main packages to build"). A
 # library is built without -o instead, which compiles every package and writes

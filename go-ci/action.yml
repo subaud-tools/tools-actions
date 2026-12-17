@@ -2,8 +2,9 @@ name: Go CI
 description: >-
   The .tools family Go gate: skills (every tracked SKILL.md loads in pi, via
   skill-check), gofmt, go vet, golangci-lint (pinned,
-  checksum-verified; config verified before use), go test -race, and a
-  CGO_ENABLED=0 build for each release target. Uses the repo's own
+  checksum-verified; config verified before use), go test -race (a package
+  listed in the repo's go-test-groups.txt runs as groups of its test files
+  side by side), and a CGO_ENABLED=0 build for each release target. Uses the repo's own
   .golangci.yml when it has one, else the family default shipped with this
   action. The calling job must check out the tree.
 
