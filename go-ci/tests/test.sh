@@ -204,7 +204,21 @@ printf 'package q\n\nimport "testing"\n\nfunc TestQBoom(t *testing.T) { t.Fatal(
 printf '[./internal/p]\nall: *_test.go\n' > "$W/g/go-test-groups.txt"
 run "$W/g"; rc=$?
 check "a failing test in the other packages still fails the step" '[ $rc -ne 0 ] && grep -q "boom in q" "$W/log" && ! grep -q "all checks passed" "$W/log"'
+
+# go test runs a test binary with -test.paniconexit0, so a test that calls
+# os.Exit(0) fails instead of ending its run early as a pass.
+mkgroups "$W/g"
+printf 'package p\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestAExits(_ *testing.T) { os.Exit(0) }\n' > "$W/g/internal/p/a0_test.go"
+printf '[./internal/p]\nfirst: a0_test.go a_test.go b*_test.go c_test.go\n' > "$W/g/go-test-groups.txt"
+run "$W/g"; rc=$?
+check "a test that calls os.Exit(0) fails its group" '[ $rc -ne 0 ] && grep -q "::error::.*first" "$W/log"'
 unset MARK
+
+# The gate deletes only the scratch dirs it made: with no groups file, a gtmp
+# in the caller's environment is left alone.
+mkmod "$W/k" "$clean"; mkdir -p "$W/keep"; : > "$W/keep/file"
+run "$W/k" gtmp="$W/keep"; rc=$?
+check "no groups file: a gtmp in the environment is not deleted" '[ $rc -eq 0 ] && [ -f "$W/keep/file" ]'
 
 echo "== skills (the real skill-check beside go-ci)"
 # The first step: a tracked SKILL.md pi cannot load fails the gate before Go.
