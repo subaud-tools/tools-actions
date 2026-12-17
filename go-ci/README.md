@@ -6,7 +6,7 @@ The `.tools` family Go gate, one step for every Go repo:
 2. `gofmt` (ignores `node_modules`, `.worktrees`, `vendor`)
 3. `go vet`
 4. `golangci-lint` v2.14.0 (pinned in [`golangci-lint.lock`](golangci-lint.lock), checksum-verified). `config verify` runs first, because a config golangci-lint cannot parse falls back silently and lints nothing. The repo's `.golangci.yml` wins; otherwise the family default ([`golangci.yml`](golangci.yml): the standard linters).
-5. `go test -count=1 -race`: every test runs on every gate. Without `-count=1`, a warm build cache (setup-go's in CI, yours locally) lets Go replay a passing package's earlier result as `(cached)`, and the required check stops running those tests.
+5. `go test -count=1 -race`: every test runs on every gate. Without `-count=1`, a warm build cache (setup-go's in CI, yours locally) lets Go replay a passing package's earlier result as `(cached)`, and the required check stops running those tests. A package listed in the repo's [`go-test-groups.txt`](#test-groups) runs as groups side by side instead.
 6. `CGO_ENABLED=0 go build` for darwin/linux × arm64/amd64
 
 ```yaml
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subaud-tools/tools-actions/go-ci@v0.28.1
+      - uses: subaud-tools/tools-actions/go-ci@v0.29.0
 ```
 
 ## The same gate locally
@@ -41,6 +41,43 @@ gate:
     [ -f "$f" ] || { mkdir -p "$(dirname "$f")"; curl -fsSL "https://raw.githubusercontent.com/subaud-tools/tools-actions/$v/go-ci/local.sh" -o "$f"; }
     bash "$f"
 ```
+
+## Test groups
+
+Go stops one package's tests at 600 seconds (`go test`'s default timeout). A
+package whose tests run longer can be split into groups of its test files with
+a `go-test-groups.txt` at the repo root:
+
+```text
+# internal/serve's tests, by area
+[./internal/serve]
+agents and sessions: agent*_test.go session*_test.go stalltold_test.go
+publishing and sync: publish_test.go sync_test.go
+```
+
+A `[<package dir>]` line starts a package; each `<group name>: <pattern> ...`
+line under it names a group and its test files by shell pattern, matched
+against the file names in that directory. `#` starts a comment.
+
+The test step then:
+
+1. **checks the file before any test runs**: every `*_test.go` in a listed
+   package must match exactly one group, and every pattern must match at least
+   one test file. A new test file therefore has to be placed in a group before
+   it can merge.
+2. runs `go test` over every other package, as without the file,
+3. builds each listed package's test binary once (`go test -c`, with `-race`
+   when `race` is on) and runs it once per group, all groups at once, from the
+   package's directory, with `-test.run '^(TestA|TestB|...)$'` built from the
+   group's files' `Test`, `Fuzz` and `Example` functions (`TestMain` aside) and
+   `-test.timeout=10m`, as `go test` would give it,
+4. prints the other packages' output, then each group's in its own log group
+   with its time (`serve: agents and sessions (162s)`), and fails the step if
+   any of them failed.
+
+Each group is its own process, so tests that set process-wide state (env
+vars, package variables) never share one. A repo with no `go-test-groups.txt`
+runs exactly as before.
 
 ## Skills
 

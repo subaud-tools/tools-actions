@@ -134,6 +134,78 @@ printf '//go:build linux\n\npackage lib\n\nfunc g() { notDefined() }\n' > "$W/li
 run "$W/lib"; rc=$?
 check "a library file that does not build on one target fails the cross-build" '[ $rc -ne 0 ] && grep -q "notDefined" "$W/log"'
 
+echo "== test groups (go-test-groups.txt)"
+# A package too slow for Go's 600s per-package limit runs as groups of its
+# test files, each its own process, side by side. Each test appends its name
+# to \$MARK, so a test run twice or not at all shows.
+# mkgroups <dir>: internal/p with tests in a, b1, b2 and c, and internal/q.
+mkgroups() {
+  mkmod "$1" "$clean"; mkdir -p "$1/internal/p" "$1/internal/q"
+  printf 'package p\n\n// P is exported.\nfunc P() int { return 1 }\n' > "$1/internal/p/p.go"
+  for t in A B1 B2 C; do
+    f="$(echo "$t" | tr '[:upper:]' '[:lower:]')_test.go"
+    printf 'package p\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc Test%s(t *testing.T) {\n\tf, err := os.OpenFile(os.Getenv("MARK"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\t_, _ = f.WriteString("%s\\n")\n\t_ = f.Close()\n}\n' "$t" "$t" > "$1/internal/p/$f"
+  done
+  printf 'package q\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestQ(_ *testing.T) {\n\tf, _ := os.OpenFile(os.Getenv("MARK"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)\n\t_, _ = f.WriteString("Q\\n")\n\t_ = f.Close()\n}\n' > "$1/internal/q/q_test.go"
+  : > "$W/mark"
+}
+export MARK="$W/mark"
+mkgroups "$W/g"
+run "$W/g"; rc=$?
+check "no groups file: every package in one go test, as before" '[ $rc -eq 0 ] && grep -q "^ok .*example.com/x/internal/p" "$W/log" && ! grep -q "::group::p:" "$W/log" && [ "$(sort "$W/mark" | tr "\n" " ")" = "A B1 B2 C Q " ]'
+
+mkgroups "$W/g"
+cat > "$W/g/go-test-groups.txt" <<'G'
+# p's tests, by area
+[./internal/p]
+first: a_test.go c_test.go   # a comment after a group
+
+second, with a comma: b*_test.go
+G
+run "$W/g"; rc=$?
+check "each group runs and every test runs exactly once" '[ $rc -eq 0 ] && [ "$(sort "$W/mark" | tr "\n" " ")" = "A B1 B2 C Q " ] || { cat "$W/mark"; tail -20 "$W/log"; false; }'
+check "each group prints its own log group with its time" 'grep -Eq "^::group::p: first \([0-9]+s\)" "$W/log" && grep -Eq "^::group::p: second, with a comma \([0-9]+s\)" "$W/log"'
+check "the other packages still run in go test" 'grep -q "^ok .*example.com/x/internal/q" "$W/log" && ! grep -q "^ok .*example.com/x/internal/p" "$W/log"'
+
+# Side by side: first's test waits for second's to have started.
+mkgroups "$W/g"
+printf 'package p\n\nimport (\n\t"os"\n\t"testing"\n\t"time"\n)\n\nfunc TestWait(t *testing.T) {\n\tfor i := 0; i < 300; i++ {\n\t\tif _, err := os.Stat(os.Getenv("MARK") + ".started"); err == nil {\n\t\t\treturn\n\t\t}\n\t\ttime.Sleep(100 * time.Millisecond)\n\t}\n\tt.Fatal("second never ran beside first")\n}\n' > "$W/g/internal/p/a_test.go"
+printf 'package p\n\nimport (\n\t"os"\n\t"testing"\n\t"time"\n)\n\nfunc TestStart(t *testing.T) {\n\t_ = os.WriteFile(os.Getenv("MARK")+".started", nil, 0o644)\n\ttime.Sleep(time.Second)\n}\n' > "$W/g/internal/p/c_test.go"
+printf '[./internal/p]\nfirst: a_test.go b*_test.go\nsecond: c_test.go\n' > "$W/g/go-test-groups.txt"
+rm -f "$W/mark.started"
+run "$W/g"; rc=$?
+check "the groups run at the same time" '[ $rc -eq 0 ] || { tail -20 "$W/log"; false; }'
+rm -f "$W/mark.started"
+
+mkgroups "$W/g"
+printf '[./internal/p]\nfirst: a_test.go b1_test.go\nsecond: c_test.go\n' > "$W/g/go-test-groups.txt"
+run "$W/g"; rc=$?
+check "a test file in no group fails, naming it, before any test runs" '[ $rc -ne 0 ] && grep -q "::error::.*b2_test.go" "$W/log" && [ ! -s "$W/mark" ]'
+
+mkgroups "$W/g"
+printf '[./internal/p]\nfirst: a_test.go b*_test.go\nsecond: b1_test.go c_test.go\n' > "$W/g/go-test-groups.txt"
+run "$W/g"; rc=$?
+check "a test file in two groups fails, naming it" '[ $rc -ne 0 ] && grep -q "::error::.*b1_test.go" "$W/log" && [ ! -s "$W/mark" ]'
+
+mkgroups "$W/g"
+printf '[./internal/p]\nfirst: a_test.go b*_test.go zz*_test.go\nsecond: c_test.go\n' > "$W/g/go-test-groups.txt"
+run "$W/g"; rc=$?
+check "a pattern that matches no test file fails, naming it" '[ $rc -ne 0 ] && grep -q "::error::.*zz\*_test.go" "$W/log" && [ ! -s "$W/mark" ]'
+
+mkgroups "$W/g"
+printf 'package p\n\nimport "testing"\n\nfunc TestBoom(t *testing.T) { t.Fatal("boom in second") }\n' > "$W/g/internal/p/d_test.go"
+printf '[./internal/p]\nfirst: a_test.go b*_test.go\nsecond: c_test.go d_test.go\n' > "$W/g/go-test-groups.txt"
+run "$W/g"; rc=$?
+check "a failing test in one group fails the step and shows in its group" '[ $rc -ne 0 ] && grep -q "boom in second" "$W/log" && grep -q "::error::.*second" "$W/log" && ! grep -q "all checks passed" "$W/log"'
+check "the other group still ran to the end" 'grep -q "^A$" "$W/mark" && grep -q "^B2$" "$W/mark" && grep -q "^Q$" "$W/mark"'
+
+mkgroups "$W/g"
+printf 'package q\n\nimport "testing"\n\nfunc TestQBoom(t *testing.T) { t.Fatal("boom in q") }\n' > "$W/g/internal/q/r_test.go"
+printf '[./internal/p]\nall: *_test.go\n' > "$W/g/go-test-groups.txt"
+run "$W/g"; rc=$?
+check "a failing test in the other packages still fails the step" '[ $rc -ne 0 ] && grep -q "boom in q" "$W/log" && ! grep -q "all checks passed" "$W/log"'
+unset MARK
+
 echo "== skills (the real skill-check beside go-ci)"
 # The first step: a tracked SKILL.md pi cannot load fails the gate before Go.
 export SKILL_CHECK_CACHE="$W/skc"
