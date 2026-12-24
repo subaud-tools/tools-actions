@@ -695,6 +695,102 @@ WALK_CORE="alpha beta" run check_updated &&
   grep -qF 'beta 2.0.0 -> 2.1.0' "$W/out" &&
   ok "a tool of the build is checked at the version the line left, before put_build replaced it" || fail "build left: $(cat "$W/out")"
 
+# major <what the line printed>: beta's newest release is a new major,
+# 3.0.0, and the line (kempt update) left beta at 2.0.0.
+major() {
+  updated
+  release beta 3.0.0 2.0.0 2.1.0 3.0.0
+  printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t3.0.0\n' >"$W/ev/previous.tsv"
+  tool beta 'echo "beta 2.0.0"'
+  printf 'package beta\n%s\n' "$1" >"$W/ev/setup-out.txt"
+}
+# As kempt prints it, in its plan (a tool with a release setup) or on its own.
+HELD='held beta 2.0.0 -> 3.0.0 (major release): run kempt upgrade beta'
+
+for line in "  ^ $HELD" "$HELD"; do
+  major "$line"
+  WALK_CORE="alpha beta" run check_updated &&
+    grep -qF '==> ok check_updated: every core tool moved to its latest release, or was held at a new major one: alpha 1.1.0 -> 1.2.0, beta held at 2.0.0 (kempt upgrade beta takes 3.0.0)' "$W/out" &&
+    [ "$(cat "$W/ev/held.tsv")" = "$(printf 'beta\t2.0.0\t3.0.0')" ] &&
+    ok "a tool held at a new major release and named passes: $line" || fail "held: $(cat "$W/out")"
+done
+
+major "  ^ $HELD"
+printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0\n' >"$W/ev/previous.tsv"
+WALK_CORE="alpha beta" run check_updated && grep -qF 'beta held at 2.0.0 (kempt upgrade beta takes 3.0.0)' "$W/out" &&
+  ok "a new major released between the recorded latest and the line is held too" || fail "major landed: $(cat "$W/out")"
+
+# not_held <what> <what the line printed>: check_updated fails on beta.
+not_held() {
+  WALK_CORE="alpha beta" run check_updated
+  rc=$?
+  [ "$rc" = 1 ] && grep -qF "==> FAILED check_updated: beta is still at 2.0.0, the release it was installed at (latest is $2)" "$W/out" &&
+    ok "$1 fails" || fail "$1 (rc=$rc): $(cat "$W/out")"
+}
+major "nothing about it"
+not_held "a new major release the line didn't name as held" 3.0.0
+major "  ^ held beta 2.0.0 -> 3.0.0 (major release)"
+not_held "a held tool named without its kempt upgrade" 3.0.0
+major "  ^ held beta 2.0.0 -> 4.0.0 (major release): run kempt upgrade beta"
+not_held "a tool held at a release the list doesn't show" 3.0.0
+major "  ^ held beta 2.0.0 -> 2.1.0 (major release): run kempt upgrade beta"
+release beta 2.1.0 2.0.0 2.1.0
+printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0\n' >"$W/ev/previous.tsv"
+not_held "a tool held at a release that isn't a new major" 2.1.0
+
+major "  ^ $HELD"
+tool beta 'echo "beta 3.0.0"'
+WALK_CORE="alpha beta" run check_updated
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED check_updated: beta went from 2.0.0 to 3.0.0, a new major release, without kempt upgrade' "$W/out" &&
+  ok "a tool the update took to a new major release fails" || fail "crossed (rc=$rc): $(cat "$W/out")"
+
+# kempt itself: its update takes it to a new major release, never holds it.
+kempt_major() {
+  updated
+  release kempt 1.0.0 0.9.0 1.0.0
+  printf 'kempt\t0.9.0\t1.0.0\n' >"$W/ev/previous.tsv"
+  printf 'held kempt 0.9.0 -> 1.0.0 (major release): run kempt upgrade kempt\n' >"$W/ev/setup-out.txt"
+  tool kempt "echo 'kempt $1'"
+}
+kempt_major 1.0.0
+WALK_CORE=kempt run check_updated && grep -qF 'moved to its latest release: kempt 0.9.0 -> 1.0.0' "$W/out" &&
+  ok "kempt itself goes to its new major release" || fail "kempt major: $(cat "$W/out")"
+kempt_major 0.9.0
+WALK_CORE=kempt run check_updated
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED check_updated: kempt is still at 0.9.0' "$W/out" &&
+  ok "kempt itself held fails" || fail "kempt held (rc=$rc): $(cat "$W/out")"
+
+echo "upgrade_held"
+# upgrading <kempt body>: beta is held, and kempt upgrade does this.
+upgrading() {
+  major "  ^ $HELD"
+  printf 'beta\t2.0.0\t3.0.0\n' >"$W/ev/held.tsv"
+  tool kempt "$1"
+}
+upgrading 'echo "$*" >>"$HOME/kempt.log"; printf "#!/bin/sh\necho beta 3.0.0\n" >"$HOME/.local/bin/beta"'
+run upgrade_held && [ "$(cat "$W/home/kempt.log")" = "upgrade -yes beta" ] &&
+  grep -qF '==> ok upgrade_held: kempt upgrade took each held tool to its new major release: beta 2.0.0 -> 3.0.0' "$W/out" &&
+  ok "kempt upgrade takes the held tool to its new major release" || fail "upgrade: $(cat "$W/out")"
+
+upgrading 'echo "everything up to date"'
+run upgrade_held
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED upgrade_held: beta is at 2.0.0 after kempt upgrade beta, not at 3.0.0' "$W/out" &&
+  ok "a tool kempt upgrade leaves behind fails" || fail "not upgraded (rc=$rc): $(cat "$W/out")"
+
+upgrading 'exit 1'
+run upgrade_held
+rc=$?
+[ "$rc" = 1 ] && grep -qF '==> FAILED upgrade_held: kempt upgrade beta exited 1' "$W/out" &&
+  ok "a kempt upgrade that fails is named" || fail "upgrade failed (rc=$rc): $(cat "$W/out")"
+
+upgrading 'echo "$*" >>"$HOME/kempt.log"'
+: >"$W/ev/held.tsv"
+run upgrade_held && [ ! -e "$W/home/kempt.log" ] && [ ! -e "$W/ev/steps.tsv" ] &&
+  ok "with nothing held, kempt upgrade isn't run" || fail "nothing held: $(cat "$W/out")"
+
 two
 tool alpha 'echo "alpha 1.1.0"'
 tool beta 'echo "beta 2.0.0"'
