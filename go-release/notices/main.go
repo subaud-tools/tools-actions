@@ -404,8 +404,8 @@ func (c *collector) npm(m *module, e entry) error {
 }
 
 // cached is download, keeping each file in dir when there is one. The caller
-// checks what it returns against the lockfile, so a kept file is trusted no
-// more than a fresh one.
+// checks a package the lockfile names against it, kept or fresh; one found
+// inside another's files has nothing to check against.
 func cached(dir, url string) ([]byte, error) {
 	if dir == "" {
 		return download(url)

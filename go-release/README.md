@@ -88,7 +88,7 @@ Before a receipt is uploaded, the job checks its signature with something other 
 Every archive holds `THIRD-PARTY-NOTICES.txt` beside the binary. `notices.sh` writes it from three sources:
 
 - **Go modules**: the ones the binary links for that target (`go list -deps`, not `go.mod`), and Go itself. Nothing to maintain.
-- **npm packages in an embedded page bundle**: every dependency in its `package-lock.json` that isn't a dev or optional one or an `@types/` package. Each license comes from the package's own download, checked against the lockfile. Packages bundled inside another's files (mermaid holds langium and js-yaml) are found by the pnpm paths a bundler leaves there; one that leaves no such trace needs an entry by hand.
+- **npm packages in an embedded page bundle**: every dependency in its `package-lock.json` that isn't a dev or optional one or an `@types/` package. Each license comes from the package's own download, checked against the lockfile. Packages bundled inside another's files (mermaid holds langium and js-yaml) are found by the pnpm paths a bundler leaves there; one that leaves no such trace (`path-browserify`, in mermaid) needs an entry by hand, so look again when mermaid moves.
 - **Anything else someone copied in**, such as a vendored script: named by hand.
 
 The last two come from a `third-party.json` at the root of the repo. A module by the same owner (`github.com/<owner>/`) that the binary links counts as ours, so its own `third-party.json` is read too, at the version `go.mod` pins:
@@ -106,7 +106,7 @@ The last two come from a `third-party.json` at the root of the repo. A module by
 
 `package` is the folder of the Go package that embeds the thing; the entry counts only when the binary links that package. `licenses` gives the text for npm packages that ship none. `packages` takes only the packages named, dev ones too. A `go` entry is another program embedded in this one.
 
-The release fails, naming each, for: a component with no license text; a license not on the short list in `notices/main.go` (MIT, ISC, BSD, Apache 2.0, Unlicense, Python and OFL are; GPL, LGPL, AGPL and MPL and non-commercial ones are not); and a `package-lock.json` with dependencies that no entry names.
+The release fails, naming each, for: a component with no license text; a license not on the short list in `notices/main.go` (MIT, ISC, BSD, Apache 2.0, Unlicense, Python and OFL are; GPL, LGPL, AGPL, MPL and non-commercial ones are not); and a `package-lock.json` with dependencies that no entry names.
 
 [`go-ci`](../go-ci/README.md) runs the same check, so a pull request (and `just verify`) fails on it before a release does.
 
