@@ -1849,14 +1849,41 @@ record_latest() {
   mv "$WALK_EVIDENCE/previous.tsv.new" "$WALK_EVIDENCE/previous.tsv"
 }
 
+# listed_after <listed> <release> <version>: the version comes after the
+# release in the access service's list (tool_versions, oldest first).
+listed_after() {
+  printf '%s\n' "$1" | awk -v l="$2" -v n="$3" '$0 == l { seen = 1; next } seen && $0 == n { ok = 1 } END { exit !ok }'
+}
+
+# new_major <from> <to>: to's major version is higher, kempt's own rule for a
+# release update holds. 0.52.0 to 0.53.0 isn't one.
+new_major() { [ "${2%%.*}" -gt "${1%%.*}" ] 2>/dev/null; }
+
+# held_at <tool> <version>: the release the line's kempt update named when it
+# held the tool at the version, from kempt's own words in setup-out.txt:
+#   held muster 0.52.0 -> 1.0.0 (major release): run kempt upgrade muster
+# alone on a line, or after "  ^ " in kempt's plan (a tool with a release
+# setup). Prints nothing when the line named none.
+held_at() {
+  sed -n 's/^[[:space:]]*\(\^ \)\{0,1\}held \([^ ]*\) \([^ ]*\) -> \([^ ]*\) (major release): run kempt upgrade \([^ ]*\)[[:space:]]*$/\2 \3 \4 \5/p' \
+    "$WALK_EVIDENCE/setup-out.txt" 2>/dev/null |
+    awk -v t="$1" -v v="$2" '$1 == t && $2 == v && $4 == t { to = $3 } END { if (to != "") print to }'
+}
+
 # check_updated: each core tool now reports a release other than the one
 # install_previous installed, and it is the latest release recorded in
 # previous.tsv just before the line ran, or a later release the access service
-# lists (one released while the line ran). Every tool is checked; the step
-# fails naming each that didn't move.
+# lists (one released while the line ran). One exception, for every tool but
+# kempt itself (which updates itself to any release): kempt update never takes
+# a tool to a new major release. Such a tool must still be at its earlier
+# release, and the line must have named it as held, with that release and the
+# kempt upgrade that takes it; it is kept in held.tsv (tool, from, to) for
+# upgrade_held. Every tool is checked; the step fails naming each that is
+# wrong.
 check_updated() {
   [ -s "$WALK_EVIDENCE/previous.tsv" ] || step_fail check_updated "install_previous left no previous.tsv"
   walk_api_open || step_fail check_updated "no token at $(walk_token_file) to ask the access service with"
+  : >"$WALK_EVIDENCE/held.tsv"
   moved=""
   bad=""
   while IFS="$(printf '\t')" read -r t v latest; do
@@ -1873,12 +1900,28 @@ check_updated() {
       }
     fi
     if [ "$now" = "$v" ]; then
+      to=""
+      [ "$t" = kempt ] || to="$(held_at "$t" "$v")"
+      if [ -n "$to" ] && [ "$to" != "$latest" ]; then
+        listed="$(tool_versions "$t")" || step_fail check_updated "$listed"
+        listed_after "$listed" "$latest" "$to" || to=""
+      fi
+      if [ -n "$to" ] && new_major "$v" "$to"; then
+        printf '%s\t%s\t%s\n' "$t" "$v" "$to" >>"$WALK_EVIDENCE/held.tsv"
+        moved="$moved${moved:+, }$t held at $v (kempt upgrade $t takes $to)"
+        continue
+      fi
       bad="$bad${bad:+; }$t is still at $v, the release it was installed at (latest is $latest)"
+      if [ "$t" != kempt ] && new_major "$v" "$latest"; then
+        bad="$bad, and the line didn't say \"held $t $v -> $latest (major release): run kempt upgrade $t\""
+      fi
+    elif [ "$t" != kempt ] && new_major "$v" "$now"; then
+      bad="$bad${bad:+; }$t went from $v to $now, a new major release, without kempt upgrade"
     elif [ "$now" = "$latest" ]; then
       moved="$moved${moved:+, }$t $v -> $now"
     else
       listed="$(tool_versions "$t")" || step_fail check_updated "$listed"
-      if printf '%s\n' "$listed" | awk -v l="$latest" -v n="$now" '$0 == l { seen = 1; next } seen && $0 == n { ok = 1 } END { exit !ok }'; then
+      if listed_after "$listed" "$latest" "$now"; then
         moved="$moved${moved:+, }$t $v -> $now (newer than $latest, the latest before the line ran)"
       else
         bad="$bad${bad:+; }$t moved from $v to $now, not to its latest release $latest"
@@ -1887,7 +1930,52 @@ check_updated() {
   done <"$WALK_EVIDENCE/previous.tsv"
   walk_api_close
   [ -z "$bad" ] || step_fail check_updated "$bad"
-  step_ok check_updated "every core tool moved to its latest release: $moved"
+  if [ -s "$WALK_EVIDENCE/held.tsv" ]; then
+    step_ok check_updated "every core tool moved to its latest release, or was held at a new major one: $moved"
+  else
+    step_ok check_updated "every core tool moved to its latest release: $moved"
+  fi
+}
+
+# upgrade_held: for each tool check_updated found held, the command kempt
+# named, kempt upgrade <tool> (-yes: the person's yes to its question), then
+# the tool must report the release it was held from, or a later one the access
+# service lists. A tool of the pull request's build isn't upgraded: put_build
+# already put the build in its place. Nothing held: no step.
+upgrade_held() {
+  [ -s "$WALK_EVIDENCE/held.tsv" ] || return 0
+  walk_api_open || step_fail upgrade_held "no token at $(walk_token_file) to ask the access service with"
+  took=""
+  bad=""
+  # The list is read on fd 3: kempt keeps the terminal as its input.
+  while IFS="$(printf '\t')" read -r t v to <&3; do
+    if [ -n "$(build_line_left "$t")" ]; then
+      took="$took${took:+, }$t not upgraded (the pull request's build is in its place)"
+      continue
+    fi
+    printf '$ kempt upgrade -yes %s\n' "$t"
+    rc=0
+    kempt upgrade -yes "$t" 3<&- || rc=$?
+    if [ "$rc" != 0 ]; then
+      bad="$bad${bad:+; }kempt upgrade $t exited $rc (above)"
+      continue
+    fi
+    now="$(installed_version "$t")" || {
+      bad="$bad${bad:+; }$now"
+      continue
+    }
+    if [ "$now" != "$to" ]; then
+      listed="$(tool_versions "$t")" || step_fail upgrade_held "$listed"
+      listed_after "$listed" "$to" "$now" || {
+        bad="$bad${bad:+; }$t is at $now after kempt upgrade $t, not at $to"
+        continue
+      }
+    fi
+    took="$took${took:+, }$t $v -> $now"
+  done 3<"$WALK_EVIDENCE/held.tsv"
+  walk_api_close
+  [ -z "$bad" ] || step_fail upgrade_held "$bad"
+  step_ok upgrade_held "kempt upgrade took each held tool to its new major release: $took"
 }
 
 # check_clean_path: before the line, the person's shell finds none of the
