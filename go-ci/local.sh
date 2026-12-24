@@ -8,7 +8,8 @@
 # 2. Fetch that version's ci.sh, family golangci.yml and golangci-lint.lock
 #    into ~/.cache/tools-actions/vX.Y.Z/go-ci/, and the skill-check its skills
 #    step runs into ~/.cache/tools-actions/vX.Y.Z/skill-check/ (with its npm
-#    install under skill-check/npm/) (kept; later runs work offline).
+#    install under skill-check/npm/) and the notices check its last step runs
+#    into .../go-release/ (kept; later runs work offline).
 # 3. Use golangci-lint from PATH if it is the locked version, else install the
 #    locked version into the cache (checksum-verified) and use that.
 # 4. Run Go at the version CI's actions/setup-go installs from go.mod (see
@@ -44,6 +45,8 @@ fetch() {
 dir="$cache/$ver/go-ci"
 fetch go-ci ci.sh golangci.yml golangci-lint.lock
 fetch skill-check run.sh check.mjs package.json package-lock.json
+fetch go-release notices.sh
+fetch go-release/notices main.go
 
 want="$(awk '$1=="version"{print $2}' "$dir/golangci-lint.lock")"
 have=""; command -v golangci-lint >/dev/null 2>&1 && have="$(golangci-lint --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
@@ -103,4 +106,5 @@ fi
 
 echo "go-ci local: tools-actions $ver, golangci-lint ${want:-as installed}, $GOTOOLCHAIN"
 FAMILY_CONFIG="$dir/golangci.yml" SKILL_CHECK_DIR="$cache/$ver/skill-check" \
+  NOTICES_SH="$cache/$ver/go-release/notices.sh" NOTICES_CACHE="$cache/npm" \
   SKILL_CHECK_CACHE="$cache/$ver/skill-check/npm" exec bash "$dir/ci.sh"

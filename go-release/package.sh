@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tars each dist/<name>_<os>_<arch>/<name> (after signing and notarization, so
-# the archives hold the signed binaries) into dist/<name>_<os>_<arch>.tar.gz,
+# the archives hold the signed binaries) and the THIRD-PARTY-NOTICES.txt
+# notices.sh wrote beside it into dist/<name>_<os>_<arch>.tar.gz,
 # writes <tarball>.sha256 in the family format (two-space shasum naming the
 # bare asset), and dist/checksums.txt over the tarballs and EXTRA_ASSETS.
 #
@@ -12,7 +13,8 @@ dirs=(dist/*_*_*/)
 [ ${#dirs[@]} -gt 0 ] || { echo "::error::go-release: nothing built in dist/"; exit 1; }
 for d in "${dirs[@]}"; do
   d="${d%/}"; base="$(basename "$d")"; name="${base%_*_*}"
-  tar -C "$d" -czf "dist/$base.tar.gz" "$name"
+  [ -s "$d/THIRD-PARTY-NOTICES.txt" ] || { echo "::error::go-release: $d has no THIRD-PARTY-NOTICES.txt"; exit 1; }
+  tar -C "$d" -czf "dist/$base.tar.gz" "$name" THIRD-PARTY-NOTICES.txt
   ( cd dist && sum "$base.tar.gz" > "$base.tar.gz.sha256" )
 done
 # shellcheck source=go-release/assets.sh

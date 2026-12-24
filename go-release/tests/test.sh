@@ -167,6 +167,19 @@ common=(VERSION=1.2.3 COMMIT=abc1234 DATE=2026-09-28
   LDFLAGS='-X main.version={version} -X main.commit={commit} -X main.date={date}'
   TARGETS="darwin/arm64 darwin/amd64 linux/amd64 linux/arm64")
 
+echo "== notices"
+( cd "$A/notices" && go test main.go main_test.go ) > "$W/log" 2>&1; rc=$?
+[ $rc -eq 0 ] || cat "$W/log"
+check "notices: the program's own tests" '[ $rc -eq 0 ]'
+bins=$'demo=./cmd/demo\ndemo-deploy=./cmd/demo-deploy'
+( cd "$mod" && env "${common[@]}" BINARIES="$bins" bash "$A/notices.sh" ) > "$W/log" 2>&1; rc=$?
+check "notices.sh writes one file per binary and target, naming Go" '[ $rc -eq 0 ] && [ "$(find "$mod/dist" -name THIRD-PARTY-NOTICES.txt | wc -l | tr -d " ")" -eq 8 ] && grep -q "The Go Authors" "$mod/dist/demo-deploy_linux_arm64/THIRD-PARTY-NOTICES.txt"'
+mkdir -p "$mod/web"; echo '{"packages":{"node_modules/x":{"version":"1.0.0"}}}' > "$mod/web/package-lock.json"
+( cd "$mod" && env "${common[@]}" BINARIES="$bins" bash "$A/notices.sh" ) > "$W/log" 2>&1; rc=$?
+check "notices.sh fails, naming what has no notices" '[ $rc -ne 0 ] && grep -q "::error::.*web/package-lock.json has dependencies" "$W/log"'
+rm -rf "$mod/web"
+check "action.yml: the notices are written before anything is signed" '[ "$(grep -n "notices.sh" "$A/action.yml" | cut -d: -f1)" -lt "$(grep -n "sign-setup.sh" "$A/action.yml" | cut -d: -f1)" ]'
+
 echo "== build"
 : > "$W/calls"
 ( cd "$mod" && env "${common[@]}" BINARIES=$'demo=./cmd/demo\ndemo-deploy=./cmd/demo-deploy' SIGN=true \
@@ -206,13 +219,16 @@ check "notarize fails without a key" '[ $rc -ne 0 ] && grep -qi "notary" "$W/log
 
 echo "== package"
 printf 'zipdata' > "$mod/dist/lambda.zip"
+( cd "$mod" && bash "$A/package.sh" ) > "$W/log" 2>&1; rc=$?
+check "package refuses an archive without its notices" '[ $rc -ne 0 ] && grep -q "has no THIRD-PARTY-NOTICES.txt" "$W/log"'
+( cd "$mod" && env "${common[@]}" BINARIES="$bins" bash "$A/notices.sh" ) > "$W/log" 2>&1
 ( cd "$mod" && env EXTRA_ASSETS='dist/*.zip' bash "$A/package.sh" ) > "$W/log" 2>&1; rc=$?
 check "package succeeds" '[ $rc -eq 0 ]'
 n=$(find "$mod/dist" -maxdepth 1 -name '*.tar.gz' | wc -l | tr -d " ")
 check "8 tarballs" '[ "$n" -eq 8 ]'
 check "each tarball has a .sha256 naming the bare asset" '( for f in "$mod"/dist/*.tar.gz; do grep -qE "^[0-9a-f]{64}  $(basename "$f")$" "$f.sha256" || exit 1; done )'
 check ".sha256 verifies" '( cd "$mod/dist" && shasum -a 256 -c demo_linux_amd64.tar.gz.sha256 >/dev/null )'
-check "tarball holds just the binary" '[ "$(tar -tzf "$mod/dist/demo_linux_amd64.tar.gz")" = "demo" ]'
+check "tarball holds the binary and its notices" '[ "$(tar -tzf "$mod/dist/demo_linux_amd64.tar.gz" | tr "\n" " ")" = "demo THIRD-PARTY-NOTICES.txt " ]'
 check "checksums.txt covers tarballs and extra assets" '[ "$(wc -l < "$mod/dist/checksums.txt" | tr -d " ")" -eq 9 ] && grep -q "  lambda.zip$" "$mod/dist/checksums.txt"'
 
 echo "== github-release"
