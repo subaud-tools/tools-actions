@@ -3,15 +3,20 @@
 # gofmt, go vet, golangci-lint (config verified
 # first, because a config golangci-lint cannot parse falls back silently and
 # lints nothing), go test (-race, -count=1: never cached; a package listed in
-# the repo's go-test-groups.txt runs as groups side by side), and a
-# CGO_ENABLED=0 build per release target.
+# the repo's go-test-groups.txt runs as groups side by side), a
+# CGO_ENABLED=0 build per release target, and the third-party notices a
+# release would write for each program in cmd/ (go-release/notices.sh), so what
+# would stop the release stops the pull request.
 #
 # Env: PACKAGES (default ./..., minus anything under node_modules), RACE (true|false), TARGETS, FAMILY_CONFIG
 #      (used when the repo has no .golangci.yml/.golangci.yaml), SKIP_LINT,
 #      SKILL_CHECK_DIR (default: the skill-check beside this script's directory),
+#      NOTICES_SH (default: go-release/notices.sh beside this script's directory),
+#      NOTICES_CACHE (its npm downloads),
 #      SKILL_CHECK_CACHE (skill-check's npm install; see skill-check/run.sh).
 set -euo pipefail
 skill_check="${SKILL_CHECK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/skill-check}"
+notices_sh="${NOTICES_SH:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/go-release/notices.sh}"
 # Versions are stamped through -ldflags, never by Go's VCS stamping, which
 # fails in a worktree whose repository is bare (exit status 128).
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false"
@@ -249,5 +254,22 @@ for target in ${TARGETS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64}; do
   # shellcheck disable=SC2086
   CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build ${outflag[@]+"${outflag[@]}"} $pkgs
 done
+end
+
+step "third-party notices"
+programs=""
+if [ -d cmd ]; then
+  listed="$(go list -f '{{if eq .Name "main"}}{{.Dir}}{{end}}' ./cmd/...)"
+  while IFS= read -r d; do
+    [ -z "$d" ] || programs="$programs$(basename "$d")=./${d#"$PWD"/}"$'\n'
+  done <<< "$listed"
+fi
+if [ -n "$programs" ]; then
+  [ -f "$notices_sh" ] || { echo "::error::go-ci: no notices.sh at $notices_sh"; exit 1; }
+  BINARIES="$programs" VERSION=0 TARGETS="${TARGETS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64}" \
+    NOTICES_OUT="$out/notices" bash "$notices_sh"
+else
+  echo "go-ci: no program in cmd/, no notices to check"
+fi
 end
 echo "go-ci: all checks passed"

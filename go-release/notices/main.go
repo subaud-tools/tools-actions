@@ -20,6 +20,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
@@ -102,12 +103,13 @@ func main() {
 	version := flag.String("version", "", "its version")
 	tags := flag.String("tags", "", "go build -tags value")
 	out := flag.String("o", "", "the file to write")
+	cache := flag.String("cache", "", "a folder that keeps npm downloads between runs")
 	flag.Parse()
 	if *name == "" || *out == "" || flag.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: notices -name NAME -version V [-tags T] -o FILE PACKAGE")
 		os.Exit(2)
 	}
-	c := &collector{components: map[string]component{}, builds: map[string]bool{}, fetch: download}
+	c := &collector{components: map[string]component{}, builds: map[string]bool{}, fetch: func(url string) ([]byte, error) { return cached(*cache, url) }}
 	if err := c.run(flag.Arg(0), *tags); err != nil {
 		fmt.Printf("::error::go-release: notices for %s: %v\n", *name, err)
 		os.Exit(1)
@@ -312,6 +314,8 @@ type lockPackage struct {
 	Dev       bool   `json:"dev"`
 	Optional  bool   `json:"optional"`
 	Link      bool   `json:"link"`
+
+	inside bool // found in another package's files, not in the lockfile
 }
 
 // lockPackages reads the packages a package-lock.json installs that a bundle
@@ -358,36 +362,74 @@ func (c *collector) npm(m *module, e entry) error {
 			c.problem("%s's %s names %s, which %s doesn't have", m.Path, listName, want, e.NPM)
 		}
 	}
-	for _, p := range pkgs {
-		if len(e.Packages) > 0 && !slices.Contains(e.Packages, p.Name) || len(e.Packages) == 0 && p.Dev {
-			continue
+	shipped := slices.DeleteFunc(pkgs, func(p lockPackage) bool {
+		if len(e.Packages) > 0 {
+			return !slices.Contains(e.Packages, p.Name)
 		}
-		if _, done := c.components[p.Name+" "+p.Version]; done {
-			continue
+		return p.Dev
+	})
+	names := map[string]bool{}
+	for _, p := range shipped {
+		names[p.Name] = true
+	}
+	// The list grows: a package can hold others that no lockfile names.
+	for i := 0; i < len(shipped); i++ {
+		p := shipped[i]
+		tgz, err := c.fetch(p.Resolved)
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", p.Name, p.Version, err)
 		}
-		var texts []text
+		sum := sha512.Sum512(tgz)
+		if !p.inside && p.Integrity != "sha512-"+base64.StdEncoding.EncodeToString(sum[:]) {
+			return fmt.Errorf("%s %s: %s is not the file %s names", p.Name, p.Version, p.Resolved, e.NPM)
+		}
+		texts, inside, err := readPackage(tgz)
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", p.Name, p.Version, err)
+		}
 		for pattern, file := range e.Licenses {
 			if ok, _ := path.Match(pattern, p.Name); ok {
 				texts = c.ownFile(m, file)
 			}
 		}
-		if texts == nil {
-			tgz, err := c.fetch(p.Resolved)
-			if err != nil {
-				return fmt.Errorf("%s %s: %w", p.Name, p.Version, err)
-			}
-			sum := sha512.Sum512(tgz)
-			if p.Integrity != "sha512-"+base64.StdEncoding.EncodeToString(sum[:]) {
-				return fmt.Errorf("%s %s: %s is not the file %s names", p.Name, p.Version, p.Resolved, e.NPM)
-			}
-			if texts, err = tarballLicenses(tgz); err != nil {
-				return fmt.Errorf("%s %s: %w", p.Name, p.Version, err)
-			}
-		}
 		declared, _ := p.License.(string)
 		c.add(component{p.Name, p.Version, texts}, declared)
+		for _, in := range inside {
+			if !names[in.Name] && !slices.ContainsFunc(shipped, func(s lockPackage) bool { return s.Name == in.Name && s.Version == in.Version }) {
+				shipped = append(shipped, in)
+			}
+		}
 	}
 	return nil
+}
+
+// cached is download, keeping each file in dir when there is one. The caller
+// checks what it returns against the lockfile, so a kept file is trusted no
+// more than a fresh one.
+func cached(dir, url string) ([]byte, error) {
+	if dir == "" {
+		return download(url)
+	}
+	file := filepath.Join(dir, fmt.Sprintf("%x.tgz", sha256.Sum256([]byte(url))))
+	if body, err := os.ReadFile(file); err == nil {
+		return body, nil
+	}
+	body, err := download(url)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(dir, "download-*")
+	if err != nil {
+		return nil, err
+	}
+	_, err = tmp.Write(body)
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return nil, err
+	}
+	return body, os.Rename(tmp.Name(), file)
 }
 
 func download(url string) ([]byte, error) {
@@ -465,32 +507,56 @@ func moduleLicenses(root string, linked []string) []text {
 	return texts
 }
 
-// tarballLicenses reads the license files at the top of an npm package.
-func tarballLicenses(tgz []byte) ([]text, error) {
+// insidePackage matches the path pnpm gives a dependency, which bundlers leave
+// in comments and source maps: mermaid's files hold langium, js-yaml and more
+// that its package.json doesn't name as dependencies.
+var insidePackage = regexp.MustCompile(`node_modules/\.pnpm/((?:@[\w.-]+\+)?[\w.-]+)@(\d+\.\d+\.\d+[0-9A-Za-z.-]*)[^/\s"']*/node_modules/`)
+
+// readPackage reads an npm package's download: the license files at its top,
+// and the other packages bundled into its scripts.
+func readPackage(tgz []byte) (texts []text, inside []lockPackage, err error) {
 	gz, err := gzip.NewReader(bytes.NewReader(tgz))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var texts []text
+	seen := map[string]bool{}
 	for tr := tar.NewReader(gz); ; {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			slices.SortFunc(texts, func(a, b text) int { return strings.Compare(a.file, b.file) })
-			return texts, nil
+			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		_, file, _ := strings.Cut(path.Clean(h.Name), "/")
-		if h.Typeflag != tar.TypeReg || strings.Contains(file, "/") || !isLicenseFile(file) {
+		license := !strings.Contains(file, "/") && isLicenseFile(file)
+		script := slices.Contains([]string{".js", ".mjs", ".cjs", ".map"}, path.Ext(file))
+		if h.Typeflag != tar.TypeReg || !license && !script {
 			continue
 		}
 		body, err := io.ReadAll(tr)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		texts = append(texts, text{file, string(body)})
+		if license {
+			texts = append(texts, text{file, string(body)})
+			continue
+		}
+		for _, m := range insidePackage.FindAllSubmatch(body, -1) {
+			name, version := strings.Replace(string(m[1]), "+", "/", 1), string(m[2])
+			if seen[name+" "+version] {
+				continue
+			}
+			seen[name+" "+version] = true
+			inside = append(inside, lockPackage{
+				Name: name, Version: version, inside: true,
+				Resolved: fmt.Sprintf("https://registry.npmjs.org/%s/-/%s-%s.tgz", name, path.Base(name), version),
+			})
+		}
 	}
+	slices.SortFunc(texts, func(a, b text) int { return strings.Compare(a.file, b.file) })
+	slices.SortFunc(inside, func(a, b lockPackage) int { return strings.Compare(a.Name+" "+a.Version, b.Name+" "+b.Version) })
+	return texts, inside, nil
 }
 
 // mayShip holds the licenses we may ship in a closed program with their text

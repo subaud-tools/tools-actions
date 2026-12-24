@@ -47,6 +47,12 @@ check "config is verified before linting" '[ "$(head -1 "$W/lint-calls")" = "gol
 check "lint reports every finding (no per-linter cap)" 'grep -q "^golangci-lint run .*--max-issues-per-linter=0 --max-same-issues=0" "$W/lint-calls"'
 check "cross-builds each target" 'grep -q "build linux/amd64" "$W/log" && grep -q "build darwin/arm64" "$W/log"'
 
+echo "== third-party notices"
+check "checks the notices of each program in cmd/" 'grep -q "notices/x_darwin_arm64/THIRD-PARTY-NOTICES.txt" "$W/log" && [ ! -e "$W/m/dist" ]'
+mkdir -p "$W/m/web"; echo '{"packages":{"node_modules/y":{"version":"1.0.0"}}}' > "$W/m/web/package-lock.json"
+run "$W/m"; rc=$?
+check "a page bundle no list names fails the gate, by name" '[ $rc -ne 0 ] && grep -q "::error::.*web/package-lock.json has dependencies" "$W/log"'
+
 echo "== the repo's own config wins"
 mkmod "$W/m" "$clean"; printf 'version: "2"\n' > "$W/m/.golangci.yml"; : > "$W/lint-calls"
 run "$W/m"

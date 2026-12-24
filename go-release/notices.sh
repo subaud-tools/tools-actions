@@ -5,7 +5,11 @@
 # fails the release naming each component that has no license or one we may not
 # ship. Needs go, and the npm registry when a page bundle is embedded.
 #
-# Env: BINARIES (lines "name=./cmd/pkg"), VERSION, TARGETS, BUILD_TAGS.
+# go-ci runs it too, so a pull request fails on the same things.
+#
+# Env: BINARIES (lines "name=./cmd/pkg"), VERSION, TARGETS, BUILD_TAGS,
+#      NOTICES_OUT (default dist), NOTICES_CACHE (a folder that keeps npm
+#      downloads between runs; default: this run only).
 set -euo pipefail
 [ -n "${BINARIES:-}" ] || { echo "::error::go-release: binaries is empty"; exit 1; }
 here="$(dirname "${BASH_SOURCE[0]}")"
@@ -18,6 +22,6 @@ while IFS= read -r line; do
   for target in $TARGETS; do
     goos="${target%/*}"; goarch="${target#*/}"
     CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" "$tmp/notices" -name "$name" -version "$VERSION" \
-      -tags "${BUILD_TAGS:-}" -o "dist/${name}_${goos}_${goarch}/THIRD-PARTY-NOTICES.txt" "$pkg"
+      -tags "${BUILD_TAGS:-}" -cache "${NOTICES_CACHE:-$tmp/npm}" -o "${NOTICES_OUT:-dist}/${name}_${goos}_${goarch}/THIRD-PARTY-NOTICES.txt" "$pkg"
   done
 done <<< "$BINARIES"

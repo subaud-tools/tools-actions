@@ -53,9 +53,15 @@ func lockLine(name, license, more string, tgz []byte) string {
 func repo(t *testing.T, changed map[string]string) (packages map[string][]byte) {
 	t.Helper()
 	packages = map[string][]byte{
-		"shipped": tarball(t, map[string]string{"LICENSE": fmt.Sprintf(mit, "Shipped")}),
-		"@s/bare": tarball(t, map[string]string{"index.js": ""}),
-		"tool":    tarball(t, map[string]string{"LICENSE": fmt.Sprintf(mit, "Tool")}),
+		// Its script holds a package that the lockfile has only as a dev one.
+		"shipped": tarball(t, map[string]string{
+			"LICENSE":    fmt.Sprintf(mit, "Shipped"),
+			"dist/x.mjs": "// ../../node_modules/.pnpm/@in+side@2.0.0_peer@1.0.0/node_modules/@in/side/a.js\n// ../../node_modules/.pnpm/tool@1.0.0/node_modules/tool/a.js\n",
+		}),
+		"@in/side/-/side-2.0.0.tgz": tarball(t, map[string]string{"LICENSE": fmt.Sprintf(mit, "Inside")}),
+		"tool/-/tool-1.0.0.tgz":     tarball(t, map[string]string{"LICENSE": fmt.Sprintf(mit, "Tool")}),
+		"@s/bare":                   tarball(t, map[string]string{"index.js": ""}),
+		"tool":                      tarball(t, map[string]string{"LICENSE": fmt.Sprintf(mit, "Tool")}),
 	}
 	files := map[string]string{
 		"demo/go.mod": "module example.com/us/demo\n\ngo 1.22\n\nrequire (\n\texample.com/us/lib v0.1.0\n\tother.org/dep v1.2.3\n\tother.org/unused v1.0.0\n\tother.org/inner v1.0.0\n)\n" +
@@ -68,6 +74,7 @@ func repo(t *testing.T, changed map[string]string) (packages map[string][]byte) 
 			lockLine("shipped", "MIT", "", packages["shipped"]),
 			lockLine("@s/bare", "MIT", "", packages["@s/bare"]),
 			lockLine("tool", "MIT", `, "dev": true`, packages["tool"]),
+			lockLine("lint", "MIT", `, "dev": true`, packages["tool"]),
 		}, ", ") + `}}`,
 		"demo/third-party.json": `{"embedded": [
 			{"package": "page", "npm": "web/package-lock.json", "licenses": {"@s/*": "bare.txt"}},
@@ -121,7 +128,7 @@ func repo(t *testing.T, changed map[string]string) (packages map[string][]byte) 
 
 func collect(packages map[string][]byte) (*collector, error) {
 	c := &collector{components: map[string]component{}, builds: map[string]bool{}, fetch: func(url string) ([]byte, error) {
-		return packages[strings.TrimPrefix(url, "https://npm/")], nil
+		return packages[strings.TrimPrefix(strings.TrimPrefix(url, "https://npm/"), "https://registry.npmjs.org/")], nil
 	}}
 	return c, c.run("./cmd/demo", "")
 }
@@ -138,13 +145,14 @@ func TestNoticesHoldWhatTheBinaryHoldsAndNothingElse(t *testing.T) {
 		"\n  icons 4.5\n", "Copyright (c) Icons",
 		"\n  shipped 1.0.0\n", "Copyright (c) Shipped",
 		"\n  @s/bare 1.0.0\n", "Copyright (c) Bare",
+		"\n  @in/side 2.0.0\n", "Copyright (c) Inside", "\n  tool 1.0.0\n",
 		"\n  other.org/inner v1.0.0\n", "Copyright (c) Inner",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in:\n%s", want, got)
 		}
 	}
-	for _, not := range []string{"unused", "not linked", "example.com/us", "Copyright (c) Tool", "GNU"} {
+	for _, not := range []string{"unused", "lint", "not linked", "example.com/us", "GNU"} {
 		if strings.Contains(got, not) {
 			t.Errorf("%q is in:\n%s", not, got)
 		}

@@ -8,6 +8,7 @@ The `.tools` family Go gate, one step for every Go repo:
 4. `golangci-lint` v2.14.0 (pinned in [`golangci-lint.lock`](golangci-lint.lock), checksum-verified). `config verify` runs first, because a config golangci-lint cannot parse falls back silently and lints nothing. The repo's `.golangci.yml` wins; otherwise the family default ([`golangci.yml`](golangci.yml): the standard linters).
 5. `go test -count=1 -race`: every test runs on every gate. Without `-count=1`, a warm build cache (setup-go's in CI, yours locally) lets Go replay a passing package's earlier result as `(cached)`, and the required check stops running those tests. A package listed in the repo's [`go-test-groups.txt`](#test-groups) runs as groups side by side instead.
 6. `CGO_ENABLED=0 go build` for darwin/linux × arm64/amd64
+7. third-party notices: what [`go-release`](../go-release/README.md#third-party-notices) would write for each program in `cmd/`, so a dependency with no license, one we may not ship, or a page bundle missing from `third-party.json` fails the pull request, not the release. A repo with no program in `cmd/` skips it. It downloads the npm packages of embedded page bundles.
 
 ```yaml
 jobs:
@@ -22,7 +23,7 @@ jobs:
 
 `go-ci/local.sh` runs this gate on your machine at exactly the version your
 `ci.yml` pins (it reads the `go-ci@vX.Y.Z` pin, fetches that version's gate,
-family config, `golangci-lint.lock` and `skill-check` into `~/.cache/tools-actions/`, and
+family config, `golangci-lint.lock`, `skill-check` and notices check into `~/.cache/tools-actions/`, and
 installs the locked golangci-lint if yours differs). It also runs the Go that
 CI's `actions/setup-go` installs from `go.mod`, not the Go on your PATH: the
 `toolchain` directive if present, else the `go` directive, used as is when it
