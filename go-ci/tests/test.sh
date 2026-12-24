@@ -214,6 +214,48 @@ run "$W/g"; rc=$?
 check "a test that calls os.Exit(0) fails its group" '[ $rc -ne 0 ] && grep -q "::error::.*first" "$W/log"'
 unset MARK
 
+echo "== a slow package or group warns before go test's 600s timeout"
+# A package past 480s of its 600s gets a warning while there is still room.
+# go is wrapped so a real go test run reports internal/q as having taken
+# <secs> (\$SLOW_Q); everything else is the real go.
+REAL_GO="$(command -v go)"
+mkdir -p "$W/slowbin"
+cat > "$W/slowbin/go" <<FAKE
+#!/usr/bin/env bash
+if [ "\$1" = test ] && [ -n "\${SLOW_Q:-}" ] && ! printf '%s\n' "\$@" | grep -qx -- -c; then
+  set -o pipefail
+  "$REAL_GO" "\$@" 2>&1 | sed -E "s#^((ok|FAIL)[[:space:]]+example.com/x/internal/q)	[0-9.]+s#\\1	\${SLOW_Q}s#"
+  exit \$?
+fi
+exec "$REAL_GO" "\$@"
+FAKE
+chmod +x "$W/slowbin/go"
+export MARK="$W/mark"
+mkgroups "$W/g"
+PATH="$W/slowbin:$PATH" run "$W/g" SLOW_Q=512.345; rc=$?
+check "a package over 480s warns, naming it and its time" '[ $rc -eq 0 ] && grep -qx "::warning::go-ci: example.com/x/internal/q took 512s of the 600s test timeout" "$W/log" || { grep -E "internal/q|warning" "$W/log"; false; }'
+mkgroups "$W/g"
+PATH="$W/slowbin:$PATH" run "$W/g" SLOW_Q=479.9; rc=$?
+check "a package under 480s does not warn" '[ $rc -eq 0 ] && grep -q "internal/q	479.9s" "$W/log" && ! grep -q "::warning::" "$W/log" || { grep -E "internal/q|warning" "$W/log"; false; }'
+mkgroups "$W/g"
+printf 'package q\n\nimport "testing"\n\nfunc TestQBoom(t *testing.T) { t.Fatal("boom in q") }\n' > "$W/g/internal/q/r_test.go"
+PATH="$W/slowbin:$PATH" run "$W/g" SLOW_Q=530; rc=$?
+check "a slow failing package warns and still fails the step" '[ $rc -ne 0 ] && grep -q "boom in q" "$W/log" && grep -q "::warning::go-ci: example.com/x/internal/q took 530s" "$W/log" && ! grep -q "all checks passed" "$W/log"'
+mkgroups "$W/g"
+printf '[./internal/p]\nall: *_test.go\n' > "$W/g/go-test-groups.txt"
+PATH="$W/slowbin:$PATH" run "$W/g" SLOW_Q=500; rc=$?
+check "with groups, a slow other package warns too" '[ $rc -eq 0 ] && grep -q "::warning::go-ci: example.com/x/internal/q took 500s of the 600s test timeout" "$W/log" || { tail -20 "$W/log"; false; }'
+# A group's time is measured by the gate, so the threshold is lowered for the
+# test (GO_CI_SLOW_SECS, a test seam) and the group's test sleeps past it.
+mkgroups "$W/g"
+printf 'package p\n\nimport (\n\t"testing"\n\t"time"\n)\n\nfunc TestSlow(_ *testing.T) { time.Sleep(2500 * time.Millisecond) }\n' > "$W/g/internal/p/d_test.go"
+printf '[./internal/p]\nfast: a_test.go b*_test.go\nslow: c_test.go d_test.go\n' > "$W/g/go-test-groups.txt"
+run "$W/g" GO_CI_SLOW_SECS=1; rc=$?
+check "a group over the threshold warns, naming its package and group" '[ $rc -eq 0 ] && grep -Eq "^::warning::go-ci: p: slow took [0-9]+s of the 600s test timeout$" "$W/log" && ! grep -q "p: fast took" "$W/log" || { grep warning "$W/log"; false; }'
+run "$W/g"; rc=$?
+check "a group under 480s does not warn" '[ $rc -eq 0 ] && ! grep -q "::warning::" "$W/log"'
+unset MARK
+
 # The gate deletes only the scratch dirs it made: with no groups file, a gtmp
 # in the caller's environment is left alone.
 mkmod "$W/k" "$clean"; mkdir -p "$W/keep"; : > "$W/keep/file"

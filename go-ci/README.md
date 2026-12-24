@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subaud-tools/tools-actions/go-ci@v0.29.1
+      - uses: subaud-tools/tools-actions/go-ci@v0.30.0
 ```
 
 ## The same gate locally
@@ -70,7 +70,7 @@ The test step then:
    when `race` is on) and runs it once per group, all groups at once, from the
    package's directory, with `-test.run '^(TestA|TestB|...)$'` built from the
    group's files' `Test`, `Fuzz` and `Example` functions (`TestMain` aside) and
-   `-test.timeout=10m`, as `go test` would give it,
+   `-test.timeout=600s`, as `go test` would give it,
 4. prints the other packages' output, then each group's in its own log group
    with its time (`serve: agents and sessions (162s)`), and fails the step if
    any of them failed.
@@ -78,6 +78,12 @@ The test step then:
 Each group is its own process, so tests that set process-wide state (env
 vars, package variables) never share one. A repo with no `go-test-groups.txt`
 runs exactly as before.
+
+Whether or not the repo has groups, a package (or a group) whose tests take
+more than 480 seconds, 80% of the 600-second limit, gets a warning that never
+fails the step: `::warning::go-ci: <package> took <N>s of the 600s test
+timeout` (for a group, `serve: agents and sessions` in place of the package).
+The fix is to split the package into groups here, not to raise `-timeout`.
 
 ## Skills
 

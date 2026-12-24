@@ -82,10 +82,30 @@ race=(); [ "${RACE:-true}" = true ] && race=(-race)
 # package's earlier result as "(cached)" instead of running its tests.
 # Only the scratch dir made below is ever deleted, never one named in the
 # caller's environment.
+# go test stops a package at 600s; a package or group past 80% of it gets a
+# warning (never a failure) while there is still room to split it into groups.
+# GO_CI_SLOW_SECS lowers the threshold for go-ci's own tests only.
+timeout_secs=600
+slow_secs="${GO_CI_SLOW_SECS:-$((timeout_secs * 4 / 5))}"
+# slow <name> <secs>: the warning, when secs is over the threshold.
+slow() {
+  [[ "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v s="$2" -v t="$slow_secs" 'BEGIN { exit !(s > t) }' || return 0
+  echo "::warning::go-ci: $1 took ${2%%.*}s of the ${timeout_secs}s test timeout"
+}
+# warn_slow <go test log>: each package's "ok|FAIL<tab><pkg><tab><secs>s" line.
+warn_slow() {
+  while IFS=$'\t' read -r st p s _; do
+    st="${st%% *}"
+    if [ "$st" = ok ] || [ "$st" = FAIL ]; then slow "$p" "${s%s}"; fi
+  done < "$1"
+}
 gtmp=""
 if [ ! -f go-test-groups.txt ]; then
+  tlog="$(mktemp)"; trc=0
   # shellcheck disable=SC2086
-  go test -count=1 ${race[@]+"${race[@]}"} $pkgs
+  go test -count=1 ${race[@]+"${race[@]}"} $pkgs 2>&1 | tee "$tlog" || trc=$?
+  warn_slow "$tlog"; rm -f "$tlog"
+  [ "$trc" -eq 0 ] || exit "$trc"
   end
 else
   # go-test-groups.txt: a package too slow for Go's 600s per-package limit runs
@@ -177,7 +197,7 @@ else
 
   # Each grouped package's test binary, built once, run once per group from
   # the package's directory, all groups at once. A binary run directly has no
-  # default timeout (go test's is 10m), so each group gets go test's.
+  # default timeout (go test's is 600s), so each group gets go test's.
   pids=(); build_failed=0
   for k in "${!dirs[@]}"; do
     d="${dirs[$k]}"; bin="$gtmp/pkg$k.test"
@@ -191,7 +211,7 @@ else
         echo "::warning::go-ci: ${d##*/} group ${g_name[$i]}: its files have no tests; nothing to run"; continue
       fi
       ( s=$SECONDS; rc=0
-        cd "$d" && "$bin" -test.paniconexit0 -test.count=1 -test.timeout=10m -test.run "${g_run[$i]}" > "$gtmp/g$i.log" 2>&1 || rc=$?
+        cd "$d" && "$bin" -test.paniconexit0 -test.count=1 -test.timeout="${timeout_secs}s" -test.run "${g_run[$i]}" > "$gtmp/g$i.log" 2>&1 || rc=$?
         echo "$rc $((SECONDS-s))" > "$gtmp/g$i.rc" ) &
       pids+=("$i:$!")
     done
@@ -202,6 +222,7 @@ else
   if [ -n "$rest_pid" ]; then
     wait "$rest_pid" || true
     echo "::group::go test (packages not in go-test-groups.txt)"; cat "$gtmp/rest.log"; end
+    warn_slow "$gtmp/rest.log"
     [ "$(cat "$gtmp/rest.rc" 2>/dev/null)" = 0 ] || { echo "::error::go-ci: go test failed"; failed=1; }
   fi
   for e in ${pids[@]+"${pids[@]}"}; do
@@ -209,6 +230,7 @@ else
     read -r rc secs < "$gtmp/g$i.rc" || { rc=1; secs="?"; }
     label="${g_dir[$i]##*/}: ${g_name[$i]}"
     echo "::group::$label (${secs}s)"; cat "$gtmp/g$i.log"; end
+    slow "$label" "$secs"
     [ "$rc" = 0 ] || { echo "::error::go-ci: test group $label failed (exit $rc)"; failed=1; }
   done
   [ "$failed" -eq 0 ] || exit 1
