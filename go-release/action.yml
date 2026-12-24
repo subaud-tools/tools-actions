@@ -3,7 +3,7 @@ description: >-
   Runs go test on every package holding a tracked *_darwin*.go file (a failure
   stops the release before signing), then builds a Go tool's binaries for darwin/linux x arm64/amd64 with its version
   stamped, signs and notarizes the macOS binaries, checks the stamp on the
-  native binary, packages tarballs with .sha256 files and checksums.txt,
+  native binary, packages tarballs (each with its third-party notices) with .sha256 files and checksums.txt,
   creates or updates the GitHub release (unless github-release is false), and publishes the tarballs and extra
   assets to the family download contract (<tool>.tools/dl/<tool>/<version>/,
   write-once, each file with a receipt signed by the family KMS key; moving /dl/<tool>/latest only for a created, non-prerelease release). Runs in the caller's job, so the
@@ -139,6 +139,14 @@ runs:
       env:
         BUILD_TAGS: ${{ inputs.build-tags }}
       run: bash "$GITHUB_ACTION_PATH/darwin-tests.sh"
+    - name: Write the third-party notices
+      shell: bash
+      env:
+        BINARIES: ${{ inputs.binaries }}
+        VERSION: ${{ inputs.version }}
+        TARGETS: ${{ inputs.targets }}
+        BUILD_TAGS: ${{ inputs.build-tags }}
+      run: bash "$GITHUB_ACTION_PATH/notices.sh"
     - name: Import the Developer ID certificate
       if: inputs.sign == 'true'
       shell: bash

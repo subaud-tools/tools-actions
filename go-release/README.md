@@ -5,11 +5,12 @@ Releases a `.tools` Go binary: build every target with the version stamped, sign
 | Step | What it guarantees |
 |---|---|
 | darwin tests | `go test` on each package holding a tracked `*_darwin*.go` file (`./dir`, not its subpackages; `testdata/` and `vendor/` left out; `build-tags` passed as `-tags`), run before signing, so tests that build only on macOS run on the release's Mac. **A failing test stops the release** before anything is signed or published. No such file: it says so and passes. |
+| notices | `dist/<name>_<os>_<arch>/THIRD-PARTY-NOTICES.txt`: every third-party component in the binary, with its version and full license text. **One with no license, or one we may not ship, stops the release** before signing, by name. See [Third-party notices](#third-party-notices). |
 | sign | Developer ID, hardened runtime, secure timestamp. **Missing certificate = the release fails**, never ships unsigned. |
 | build | `dist/<name>_<os>_<arch>/<name>`, `CGO_ENABLED=0 -trimpath -ldflags "-s -w <yours>"` |
 | stamp check | each binary in `stamp-check` must print exactly `<name> <version> (<commit>, <date>)`. Only listed binaries are ever run. |
 | notarize | one submission for every darwin binary; anything but `Accepted` fails |
-| package | `<name>_<os>_<arch>.tar.gz`, `.tar.gz.sha256` (two-space shasum, bare asset name), `checksums.txt` (+ `extra-assets`) |
+| package | `<name>_<os>_<arch>.tar.gz` (the binary and its `THIRD-PARTY-NOTICES.txt`), `.tar.gz.sha256` (two-space shasum, bare asset name), `checksums.txt` (+ `extra-assets`) |
 | GitHub release | created when `create`, `--prerelease` for an rc; assets uploaded with `--clobber`. Skipped when `github-release: "false"` (default `"true"`), which instead pushes the annotated tag `v<VERSION>` at the commit when `create` |
 | `/dl` | `/dl/<tool>/<version>/…` immutable and write-once: the tarballs, and each `extra-assets` file with its own `.sha256`, each file with a signed receipt (`.receipt`, `.receipt.sig`; see [Receipts](#receipts)); then, last, `/dl/<tool>/latest` (bare semver, 60 s) and a CloudFront invalidation **only** for a created, non-prerelease release, and only when no release tag on origin (`<prefix>X.Y.Z`, `-rc` tags not counted) is higher than its version: `latest` only moves up, compared with the tags, so an older release published late leaves it alone and says `not moving /dl/<tool>/latest: <prefix>X.Y.Z is higher` (the checkout needs origin and its credentials, as for `github-release: false`) |
 | cleanup | keychain, certificate and API key destroyed with `if: always()` |
@@ -29,10 +30,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ inputs.tag }}" }
       - id: rel
-        uses: subaud-tools/tools-actions/release-version@v0.30.1
+        uses: subaud-tools/tools-actions/release-version@v0.31.0
         with: { mode: version-file, dispatch-tag: "${{ inputs.tag }}" }
       - if: steps.rel.outputs.skip != 'true'
-        uses: subaud-tools/tools-actions/go-release@v0.30.1
+        uses: subaud-tools/tools-actions/go-release@v0.31.0
         with:
           binaries: |
             kempt=./cmd/kempt
@@ -82,6 +83,35 @@ Before a receipt is uploaded, the job checks its signature with something other 
 
 `receipt-key-arn` is required whenever `dl-tool` is set. Without it the action fails in its first step, before anything is built. A tool that does not publish to `/dl` (no `dl-tool`) needs nothing and is unchanged.
 
+## Third-party notices
+
+Every archive holds `THIRD-PARTY-NOTICES.txt` beside the binary. `notices.sh` writes it from three sources:
+
+- **Go modules**: the ones the binary links for that target (`go list -deps`, not `go.mod`), and Go itself. Nothing to maintain.
+- **npm packages in an embedded page bundle**: every dependency in its `package-lock.json` that isn't a dev or optional one or an `@types/` package. Each license comes from the package's own download, checked against the lockfile.
+- **Anything else someone copied in**, such as a vendored script: named by hand.
+
+The last two come from a `third-party.json` at the root of the repo. A module by the same owner (`github.com/<owner>/`) that the binary links counts as ours, so its own `third-party.json` is read too, at the version `go.mod` pins:
+
+```json
+{
+  "embedded": [
+    { "package": "internal/serve", "npm": "web/package-lock.json", "licenses": { "@scope/*": "web/licenses/scope.txt" } },
+    { "package": "internal/serve", "npm": "editors/package-lock.json", "packages": ["css-loader"] },
+    { "package": "internal/page", "name": "marked", "version": "18.1.1", "license": "internal/page/LICENSE.marked" },
+    { "package": "internal/deploy", "go": "./cmd/agent", "tags": "lambda", "target": "linux/arm64" }
+  ]
+}
+```
+
+`package` is the folder of the Go package that embeds the thing; the entry counts only when the binary links that package. `licenses` gives the text for npm packages that ship none. `packages` takes only the packages named, dev ones too. A `go` entry is another program embedded in this one.
+
+The release fails, naming each, for: a component with no license text; a license not on the short list in `notices/main.go` (MIT, ISC, BSD, Apache 2.0, Unlicense, Python and OFL are; GPL, LGPL, AGPL and non-commercial ones are not); and a `package-lock.json` with dependencies that no entry names.
+
+To check a repo before its release, from its root: `BINARIES='kempt=./cmd/kempt' VERSION=0 TARGETS='darwin/arm64 linux/arm64' bash <tools-actions>/go-release/notices.sh`, then read `dist/`.
+
+Files in `extra-assets` are not opened: one that carries third-party code (an editor extension) must bring its own notices.
+
 ## A published version is write-once
 
 Files under `/dl/<tool>/<version>/` are created with `aws s3 cp --no-overwrite` (it sends `If-None-Match: *`; AWS CLI 2.33.0 or newer, which the `macos-26` and `ubuntu-26.04` images have), and each is then read back and compared with the local file. So when something is already published at a path:
@@ -92,6 +122,10 @@ Files under `/dl/<tool>/<version>/` are created with `aws s3 cp --no-overwrite` 
 Receipts follow the same rule: a published receipt must equal the one this run wrote, and its published signature must verify. The role needs `s3:GetObject` on the bucket's `dl/*` for the comparison. Only `/dl/<tool>/latest` is ever overwritten.
 
 What a rebuild of an existing tag (the workflow's `tag` input) means now: the GitHub release's assets may be replaced (`--clobber`), but the `/dl` files of a published version never are. A rebuild whose files come out byte-identical passes; one whose files differ, which signing and notarizing a macOS binary again normally causes, fails at the `/dl` step with the line above, after the GitHub release's assets were replaced. Use a rebuild to finish a version whose `/dl` publish never completed; to change what a version serves, cut a new version.
+
+## Upgrading to v0.31.0
+
+A repo that embeds a page bundle or anything copied from others adds `third-party.json` ([Third-party notices](#third-party-notices)). A repo without one needs nothing.
 
 ## Upgrading to v0.17.0
 
