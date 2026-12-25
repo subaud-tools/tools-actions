@@ -1863,10 +1863,21 @@ new_major() { [ "${2%%.*}" -gt "${1%%.*}" ] 2>/dev/null; }
 # held the tool at the version, from kempt's own words in setup-out.txt:
 #   held muster 0.52.0 -> 1.0.0 (major release): run kempt upgrade muster
 # alone on a line, or after "  ^ " in kempt's plan (a tool with a release
-# setup). Prints nothing when the line named none.
+# setup); or, from a kempt that prints plain words, these two lines together:
+#   muster            0.52.0 → 1.0.0   a new major version
+#     To take it: kempt upgrade muster
+# awk reads those as bytes (LC_ALL=C), so → needs no UTF-8 locale. Prints
+# nothing when the line named none.
 held_at() {
-  sed -n 's/^[[:space:]]*\(\^ \)\{0,1\}held \([^ ]*\) \([^ ]*\) -> \([^ ]*\) (major release): run kempt upgrade \([^ ]*\)[[:space:]]*$/\2 \3 \4 \5/p' \
-    "$WALK_EVIDENCE/setup-out.txt" 2>/dev/null |
+  {
+    sed -n 's/^[[:space:]]*\(\^ \)\{0,1\}held \([^ ]*\) \([^ ]*\) -> \([^ ]*\) (major release): run kempt upgrade \([^ ]*\)[[:space:]]*$/\2 \3 \4 \5/p' \
+      "$WALK_EVIDENCE/setup-out.txt"
+    LC_ALL=C awk '
+      row != "" && NF == 6 && /^ *To take it: kempt upgrade / { print row, $6 }
+      { row = "" }
+      NF == 8 && $3 == "→" && /  a new major version *$/ { row = $1 " " $2 " " $4 }
+    ' "$WALK_EVIDENCE/setup-out.txt"
+  } 2>/dev/null |
     awk -v t="$1" -v v="$2" '$1 == t && $2 == v && $4 == t { to = $3 } END { if (to != "") print to }'
 }
 

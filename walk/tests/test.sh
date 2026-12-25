@@ -706,13 +706,23 @@ major() {
 }
 # As kempt prints it, in its plan (a tool with a release setup) or on its own.
 HELD='held beta 2.0.0 -> 3.0.0 (major release): run kempt upgrade beta'
+# plain <tool> <to> <tool to take>: kempt update's plain words for a tool that
+# waits at a new major version, among the rows that aren't one.
+plain() {
+  printf '%s\n' 'Programs · 1' '  alpha              1.1.0 → 1.2.0' '' \
+    'Homebrew also moves · 1' '  vhs               0.12.1 → 2.0.1   a new major version, not in your setup' '' \
+    'Waiting · 2' "  $1               2.0.0 → $2   a new major version" "    To take it: kempt upgrade $3" \
+    '  MarkEdit          1.37.1 → 1.38.0   it is open' '    Quit MarkEdit, then update again.' '' \
+    'Still waiting · 2' "  $1 $2        a new major version: kempt upgrade $3" \
+    '  MarkEdit 1.38.0   quit MarkEdit, then update again'
+}
 
-for line in "  ^ $HELD" "$HELD"; do
+for line in "  ^ $HELD" "$HELD" "$(plain beta 3.0.0 beta)"; do
   major "$line"
   WALK_CORE="alpha beta" run check_updated &&
     grep -qF '==> ok check_updated: every core tool moved to its latest release, or was held at a new major one: alpha 1.1.0 -> 1.2.0, beta held at 2.0.0 (kempt upgrade beta takes 3.0.0)' "$W/out" &&
     [ "$(cat "$W/ev/held.tsv")" = "$(printf 'beta\t2.0.0\t3.0.0')" ] &&
-    ok "a tool held at a new major release and named passes: $line" || fail "held: $(cat "$W/out")"
+    ok "a tool held at a new major release and named passes: $(printf '%s\n' "$line" | grep -m 1 beta)" || fail "held: $(cat "$W/out")"
 done
 
 major "  ^ $HELD"
@@ -733,6 +743,16 @@ major "  ^ held beta 2.0.0 -> 3.0.0 (major release)"
 not_held "a held tool named without its kempt upgrade" 3.0.0
 major "  ^ held beta 2.0.0 -> 4.0.0 (major release): run kempt upgrade beta"
 not_held "a tool held at a release the list doesn't show" 3.0.0
+major "$(plain beta 4.0.0 beta)"
+not_held "a plain line naming a release the list doesn't show" 3.0.0
+major "$(plain gamma 3.0.0 gamma)"
+not_held "a plain line naming another tool" 3.0.0
+major "$(plain beta 3.0.0 gamma)"
+not_held "a plain line whose To take it names another tool" 3.0.0
+major "$(printf '%s\n' 'Programs · 1' '  beta   2.0.0 → 3.0.0' '    To take it: kempt upgrade beta')"
+not_held "a plain row that doesn't say a new major version" 3.0.0
+major "$(printf '%s\n' 'Homebrew also moves · 1' '  beta   2.0.0 → 3.0.0   a new major version, not in your setup' '    To take it: kempt upgrade beta')"
+not_held "a plain row for a program not in the setup" 3.0.0
 major "  ^ held beta 2.0.0 -> 2.1.0 (major release): run kempt upgrade beta"
 release beta 2.1.0 2.0.0 2.1.0
 printf 'alpha\t1.1.0\t1.2.0\nbeta\t2.0.0\t2.1.0\n' >"$W/ev/previous.tsv"
