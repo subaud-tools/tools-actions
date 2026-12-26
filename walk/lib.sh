@@ -902,9 +902,20 @@ EOF
   [ -z "$done_what" ] || printf 'restarted with the build: %s' "$done_what"
 }
 
+# not_build: of the processes on stdin (pid args), those that don't run the
+# build put_build put in place. A page of kempt's starts the build in its own
+# process, so its pid stays.
+not_build() {
+  while read -r pid cmd rest; do
+    want="$(file_inode "$WALK_BIN/${cmd##*/}")" || want=""
+    if [ -n "$want" ] && runs_inode "$pid" "$want"; then continue; fi
+    printf '%s %s%s\n' "$pid" "$cmd" "${rest:+ $rest}"
+  done
+}
+
 # release_left <old-procs> <seconds>: waits up to seconds for every process
-# of old-procs to end, then prints those still running (pid and arguments,
-# separated by "; ").
+# of old-procs to end or to run the build, then prints those still running the
+# release (pid and arguments, separated by "; ").
 release_left() {
   n=0
   old_procs="$1"
@@ -912,7 +923,7 @@ release_left() {
   while :; do
     walk_procs >"$WALK_EVIDENCE/.build-now" 2>/dev/null
     still="$(awk 'NR == FNR { alive[$1] = 1; next } ($1 in alive) { $2 = ""; sub(/  /, " "); print }' \
-      "$WALK_EVIDENCE/.build-now" "$old_procs" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+      "$WALK_EVIDENCE/.build-now" "$old_procs" | not_build | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
     rm -f "$WALK_EVIDENCE/.build-now"
     [ -n "$still" ] || return 0
     n=$((n + 1))
