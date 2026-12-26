@@ -615,6 +615,23 @@ released_version() {
   fi
 }
 
+# stop_page <tool> <binary>: stops the tool's page server with binary's serve
+# --stop, and waits until its process is gone. The step fails when it stays.
+stop_page() {
+  so="$WALK_EVIDENCE/.build-serve"
+  page_pid="$(serve_pid "$1")"
+  rc=0
+  walk_run "$so" "$2" serve --stop || rc=$?
+  [ "$rc" = 0 ] || step_fail put_build "$1 serve --stop, to stop the page server the line started, $(said "$rc" "$so")"
+  rm -f "$so"
+  n=0
+  while [ -n "$page_pid" ] && kill -0 "$page_pid" 2>/dev/null; do
+    n=$((n + 1))
+    [ "$n" -le "$WALK_SERVE_WAIT" ] || step_fail put_build "$1's page server (pid $page_pid) still runs ${WALK_SERVE_WAIT}s after serve --stop said it stopped"
+    sleep 1
+  done
+}
+
 # put_build <before-line|after-line>: puts the pull request's build in place
 # at $WALK_BIN/<tool>, from WALK_BUILD's <tool>_<os>_<arch>.tar.gz for this
 # machine: before the line only kempt's (the line runs kempt), after it every
@@ -627,7 +644,8 @@ released_version() {
 # installed runs is restarted by restarting that service, not with serve
 # --stop (cast's login service waits on a serve cast window started and takes
 # over when it goes, so serve --stop's own check finds a server still there);
-# one with no service is stopped with serve --stop. Then each such page's
+# one with no service is stopped with serve --stop before the build goes in.
+# Then each such page's
 # process (its live serve.json pid) must run the build (pages_on_build).
 # After the line, every process the line left running a replaced binary is
 # restarted with the build (restart_replaced), or the step fails naming it.
@@ -693,6 +711,13 @@ put_build() {
       rm -rf "$x"
       step_fail put_build "${tarball##*/} holds no $t binary at its top, as go-release packages it"
     fi
+    # Before the build goes in: kempt's page starts a new kempt by itself, and a
+    # stop that lands in those seconds may not hold.
+    if [ -f "$state/$t/live/serve.json" ] && [ -z "$(tool_services "$t")" ]; then
+      stop_page "$t" "$x/$t"
+      served="$served $t"
+      stopped="$stopped${stopped:+, }$t"
+    fi
     if ! { cp "$x/$t" "$WALK_BIN/.$t.walk-build" && chmod 755 "$WALK_BIN/.$t.walk-build" &&
       mv -f "$WALK_BIN/.$t.walk-build" "$WALK_BIN/$t"; }; then
       rm -rf "$x"
@@ -718,37 +743,28 @@ put_build() {
     fi
     why="$(released_version "$t" "$after")" || step_fail put_build "$why"
     printf '%s\t%s\t%s\t%s\n' "$t" "$when" "$before" "$after" >>"$WALK_EVIDENCE/build.tsv"
-    if [ -f "$state/$t/live/serve.json" ]; then
+    svcs="$(tool_services "$t")"
+    if [ -n "$svcs" ] && [ -f "$state/$t/live/serve.json" ]; then
       served="$served $t"
-      svcs="$(tool_services "$t")"
-      if [ -n "$svcs" ]; then
-        # The service restarted runs the build; a serve it doesn't run (one
-        # cast window started, which cast's login service waits on) is
-        # stopped, and the service takes the page over, so serve --stop's
-        # own check (the entry gone) can't be met: the page's process is.
-        while read -r kind name; do
-          why="$(restart_service "$t" "$kind" "$name")" || step_fail put_build "$why"
-          svc_restarted="$svc_restarted $name"
-          by_service="$by_service${by_service:+, }$kind's $name"
-        done <<EOF
+      # The service restarted runs the build; a serve it doesn't run (one
+      # cast window started, which cast's login service waits on) is
+      # stopped, and the service takes the page over, so serve --stop's
+      # own check (the entry gone) can't be met: the page's process is.
+      while read -r kind name; do
+        why="$(restart_service "$t" "$kind" "$name")" || step_fail put_build "$why"
+        svc_restarted="$svc_restarted $name"
+        by_service="$by_service${by_service:+, }$kind's $name"
+      done <<EOF
 $svcs
 EOF
-        if ! serving_build "$t" "$((WALK_SERVE_WAIT / 3 + 1))" >/dev/null; then
-          spid="$(serve_pid "$t")"
-          if [ -n "$spid" ] && kill -0 "$spid" 2>/dev/null; then
-            walk_run "$WALK_EVIDENCE/.build-serve-$t" "$WALK_BIN/$t" serve --stop || true
-            stopped="$stopped${stopped:+, }$t (pid $spid, outside its service)"
-          fi
+      if ! serving_build "$t" "$((WALK_SERVE_WAIT / 3 + 1))" >/dev/null; then
+        spid="$(serve_pid "$t")"
+        if [ -n "$spid" ] && kill -0 "$spid" 2>/dev/null; then
+          walk_run "$WALK_EVIDENCE/.build-serve-$t" "$WALK_BIN/$t" serve --stop || true
+          stopped="$stopped${stopped:+, }$t (pid $spid, outside its service)"
         fi
-        service_served="$service_served $t"
-      else
-        so="$WALK_EVIDENCE/.build-serve"
-        rc=0
-        walk_run "$so" "$WALK_BIN/$t" serve --stop || rc=$?
-        [ "$rc" = 0 ] || step_fail put_build "$t serve --stop, to stop the page server the line started, $(said "$rc" "$so")"
-        rm -f "$so"
-        stopped="$stopped${stopped:+, }$t"
       fi
+      service_served="$service_served $t"
     fi
     said_line="$said_line${said_line:+; }$t: $before -> $after$cleared"
   done
