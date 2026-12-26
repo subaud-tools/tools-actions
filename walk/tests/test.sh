@@ -963,6 +963,22 @@ kill "$(cat "$W/alpha.pid")" 2>/dev/null
 [ "$rc" = 1 ] && grep -qF "==> FAILED put_build: still running the release after put_build: $(cat "$W/alpha.pid") $W/home/.local/bin/alpha 60" "$W/out" &&
   ok "a process of the release that nothing restarts fails the step, naming it" || fail "survivor (rc=$rc): $(cat "$W/out")"
 
+# One that starts the build in its own process, as kempt's page does: the pid
+# stays, and what it runs is the build.
+build
+printf '#include <stdio.h>\n#include <string.h>\n#include <sys/stat.h>\n#include <unistd.h>\nint main(int c, char **v) { struct stat a, b; if (c > 1 && !strcmp(v[1], "version")) { puts("alpha 1.2.0 (" SHA ", 2026-12-11)"); return 0; } stat(v[0], &a); for (int i = 0; i < 600; i++) { if (!stat(v[0], &b) && a.st_ino != b.st_ino) execv(v[0], v); usleep(100000); } return 0; }\n' >"$W/cc/again.c"
+cc -DSHA='"fed9876"' -o "$W/home/.local/bin/alpha" "$W/cc/again.c" && cc -DSHA='"abc1234"' -o "$W/pack/alpha" "$W/cc/again.c" &&
+  tar -C "$W/pack" -czf "$W/build/alpha_$PLAT.tar.gz" alpha
+"$W/home/.local/bin/alpha" serve &
+echo $! >"$W/alpha.pid"
+sleep 0.5
+put after-line
+rc=$?
+kill -0 "$(cat "$W/alpha.pid")" 2>/dev/null && alive=1 || alive=0
+kill "$(cat "$W/alpha.pid")" 2>/dev/null
+[ "$rc" = 0 ] && [ "$alive" = 1 ] &&
+  ok "a process that starts the build under its own pid is not the release" || fail "same pid (rc=$rc, alive=$alive): $(cat "$W/out")"
+
 build
 release_proc
 mkdir -p "$W/home/Library/LaunchAgents"
