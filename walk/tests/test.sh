@@ -1059,6 +1059,23 @@ rc=$?
   ok "a page server no service runs is stopped with serve --stop" || fail "plain page (rc=$rc): $(cat "$W/out")"
 stop_servers
 
+# A page server that starts another binary in its place by itself, as kempt's
+# does: a stop after the swap would come too late.
+served_build
+printf '#include <signal.h>\n#include <stdio.h>\n#include <string.h>\n#include <sys/stat.h>\n#include <unistd.h>\nint main(int c, char **v) { struct stat a, b; if (c > 1 && !strcmp(v[1], "version")) { puts("alpha 1.2.0 (fed9876, 2026-12-10)"); return 0; } stat(v[0], &a); for (int i = 0; i < 6000; i++) { if (!stat(v[0], &b) && a.st_ino != b.st_ino) { FILE *f = fopen(v[2], "w"); fclose(f); signal(SIGTERM, SIG_IGN); } usleep(10000); } return 0; }\n' >"$W/cc/page.c"
+cc -o "$W/home/.local/bin/alpha" "$W/cc/page.c"
+rm -f "$W/saw-swap"
+"$W/home/.local/bin/alpha" serve "$W/saw-swap" &
+echo $! >"$W/alpha.pid"
+printf '{"pid": %s}\n' "$(cat "$W/alpha.pid")" >"$W/home/.local/state/alpha/live/serve.json"
+sleep 0.5
+put after-line
+rc=$?
+[ "$rc" = 0 ] && [ ! -e "$W/saw-swap" ] && ! kill -0 "$(cat "$W/alpha.pid")" 2>/dev/null &&
+  ok "the page server is stopped, and gone, before the build goes in" || fail "stop first (rc=$rc): $(cat "$W/out")"
+kill -9 "$(cat "$W/alpha.pid")" 2>/dev/null
+stop_servers
+
 # The release's server outside ~/.local/bin (so nothing else names it), a
 # service whose restart leaves it, and a serve --stop that doesn't stop it.
 served_build 0
