@@ -186,6 +186,13 @@ its system's name, and a required check would wait forever.) Dependabot's
 pull requests walk when the repo has `SUBAUD_TOKEN` as a Dependabot secret
 too.
 
+`mac_runner` is the label of a self-hosted Mac to run the `macos` walks on in
+place of `macos-26`, for a private repo that would pay for GitHub's. Each job
+needs a fresh machine, such as a Tart copy deleted after the job, with what
+GitHub's image has and the walk relies on: Homebrew, node, git, Google Chrome,
+passwordless sudo, and the program that starts the runner allowed to control
+Chrome (`stock_machine` allows only GitHub's own agent).
+
 Call the walk from a `pull_request` workflow, never `pull_request_target`: a
 walk runs the pull request's build and setup line, and `pull_request_target`
 would run a fork's code with the base repo's secrets.
