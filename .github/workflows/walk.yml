@@ -28,6 +28,11 @@ on:
         required: false
         default: '["macos","ubuntu"]'
         type: string
+      mac_runner:
+        description: "The runner label the macos walks run on. Empty: GitHub's macos-26. A self-hosted one must give each job a fresh machine, since a walk installs into the home"
+        required: false
+        default: ""
+        type: string
       from:
         description: "updating only: the releases the person updates from, as tool=version pairs (muster=0.48.1 galley=0.30.0), each a release the access service lists; a core tool left out starts from its release before latest. Empty: every core tool from its release before latest"
         required: false
@@ -87,9 +92,9 @@ jobs:
       fail-fast: false
       matrix:
         system: ${{ fromJSON(inputs.systems) }}
-    # Exact labels: an Apple silicon Mac, and x64 Linux (ubuntu-container
-    # runs its container there).
-    runs-on: ${{ matrix.system == 'macos' && 'macos-26' || 'ubuntu-26.04' }}
+    # Exact labels: an Apple silicon Mac (GitHub's, or the caller's
+    # mac_runner), and x64 Linux (ubuntu-container runs its container there).
+    runs-on: ${{ matrix.system == 'macos' && (inputs.mac_runner || 'macos-26') || 'ubuntu-26.04' }}
     timeout-minutes: 45
     env:
       PERSON: ${{ inputs.person }}
