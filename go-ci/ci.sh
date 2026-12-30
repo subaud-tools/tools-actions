@@ -8,7 +8,10 @@
 # release would write for each program in cmd/ (go-release/notices.sh), so what
 # would stop the release stops the pull request.
 #
-# Env: PACKAGES (default ./..., minus anything under node_modules), RACE (true|false), TARGETS, FAMILY_CONFIG
+# BUILD_ONLY=true fills the build cache instead: go vet, the test programs
+# compiled and linked but not run, and the cross-builds. No other step.
+#
+# Env: BUILD_ONLY (true|false), PACKAGES (default ./..., minus anything under node_modules), RACE (true|false), TARGETS, FAMILY_CONFIG
 #      (used when the repo has no .golangci.yml/.golangci.yaml), SKIP_LINT,
 #      SKILL_CHECK_DIR (default: the skill-check beside this script's directory),
 #      NOTICES_SH (default: go-release/notices.sh beside this script's directory),
@@ -33,6 +36,9 @@ fi
 step() { echo "::group::$1"; }
 end() { echo "::endgroup::"; }
 
+build_only="${BUILD_ONLY:-false}"
+
+if [ "$build_only" != true ]; then
 step skills
 # First, before any Go: a SKILL.md pi cannot load is skipped by pi with only a
 # warning, so the gate fails on it here (skill-check/README.md).
@@ -54,12 +60,14 @@ if [ -n "$unformatted" ]; then
 fi
 end
 
+fi
+
 step "go vet"
 # shellcheck disable=SC2086  # PACKAGES is a list
 go vet $pkgs || { echo "::error::go-ci: go vet failed"; exit 1; }
 end
 
-if [ "${SKIP_LINT:-false}" != true ]; then
+if [ "$build_only" != true ] && [ "${SKIP_LINT:-false}" != true ]; then
   step golangci-lint
   config=""
   for c in .golangci.yml .golangci.yaml; do [ -f "$c" ] && { config="$c"; break; }; done
@@ -105,7 +113,13 @@ warn_slow() {
   done < "$1"
 }
 gtmp=""
-if [ ! -f go-test-groups.txt ]; then
+if [ "$build_only" = true ]; then
+  # -exec true: go compiles and links each test program, then runs `true` in
+  # its place, so the cache holds what a real run would leave.
+  # shellcheck disable=SC2086
+  go test -count=1 -exec true ${race[@]+"${race[@]}"} $pkgs
+  end
+elif [ ! -f go-test-groups.txt ]; then
   tlog="$(mktemp)"; trc=0
   # shellcheck disable=SC2086
   go test -count=1 ${race[@]+"${race[@]}"} $pkgs 2>&1 | tee "$tlog" || trc=$?
@@ -255,6 +269,8 @@ for target in ${TARGETS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64}; do
   CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build ${outflag[@]+"${outflag[@]}"} $pkgs
 done
 end
+
+if [ "$build_only" = true ]; then echo "go-ci: built, nothing tested"; exit 0; fi
 
 step "third-party notices"
 programs=""

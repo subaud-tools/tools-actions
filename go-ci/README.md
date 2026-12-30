@@ -16,8 +16,12 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subaud-tools/tools-actions/go-ci@v0.32.0
+      - uses: subaud-tools/tools-actions/go-ci@v0.33.0
 ```
+
+## Filling the build cache without testing
+
+With `build-only: "true"` the step runs `go vet`, compiles and links every test program without running it, and cross-builds. It runs no test, no lint and no other check. It is for a job that skips code [`tested-tree`](../tested-tree/README.md) says already passed, when `actions/setup-go` found no cache: that action saves whatever is on disk at the end of the job, so a job that built nothing would save an almost empty cache for every later pull request.
 
 ## The same gate locally
 
@@ -109,4 +113,4 @@ verify` runs the same check as CI.
   module otherwise report each other's findings). Set `GOLANGCI_LINT_CACHE` to
   override.
 
-Inputs: `packages` (default `./...`), `race`, `targets`, `lint`, `setup-go`, `go-version-file`.
+Inputs: `packages` (default `./...`), `race`, `targets`, `lint`, `build-only`, `setup-go`, `go-version-file`.
