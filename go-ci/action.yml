@@ -25,6 +25,10 @@ inputs:
     description: 'Run golangci-lint. "false" only while a repo is fixing its first findings.'
     required: false
     default: "true"
+  build-only:
+    description: "Fill the build cache: vet, compile the tests and cross-build, but run no test and no other check."
+    required: false
+    default: "false"
   setup-go:
     description: "Run actions/setup-go with go-version-file."
     required: false
@@ -42,7 +46,7 @@ runs:
       with:
         go-version-file: ${{ inputs.go-version-file }}
     - name: Install pinned golangci-lint
-      if: inputs.lint == 'true'
+      if: inputs.lint == 'true' && inputs.build-only != 'true'
       shell: bash
       run: |
         # Version and per-platform checksums come from golangci-lint.lock, the
@@ -67,6 +71,7 @@ runs:
       env:
         PACKAGES: ${{ inputs.packages }}
         RACE: ${{ inputs.race }}
+        BUILD_ONLY: ${{ inputs.build-only }}
         TARGETS: ${{ inputs.targets }}
         SKIP_LINT: ${{ inputs.lint != 'true' }}
         FAMILY_CONFIG: ${{ github.action_path }}/golangci.yml

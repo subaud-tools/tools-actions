@@ -220,6 +220,20 @@ run "$W/g"; rc=$?
 check "a test that calls os.Exit(0) fails its group" '[ $rc -ne 0 ] && grep -q "::error::.*first" "$W/log"'
 unset MARK
 
+echo "== build-only fills the build cache and runs no test"
+mkmod "$W/m" "$clean"
+printf 'package main\n\nimport "testing"\n\nfunc TestRan(t *testing.T) { t.Fatal("ran") }\n' > "$W/m/cmd/x/x_test.go"
+printf '[cmd/x]\nall: *_test.go\n' > "$W/m/go-test-groups.txt"
+: > "$W/lint-calls"; run "$W/m" BUILD_ONLY=true; rc=$?
+check "a test that would fail is not run" '[ $rc -eq 0 ] && ! grep -q "ran$" "$W/log"'
+check "each target is still built" 'grep -q "build linux/amd64" "$W/log" && grep -q "build darwin/arm64" "$W/log"'
+check "nothing is linted" '[ ! -s "$W/lint-calls" ]'
+run "$W/m"; rc=$?
+check "without build-only the same test fails the gate" '[ $rc -ne 0 ] && grep -q "ran$" "$W/log"'
+printf 'package main\n\nfunc broken() { undefined() }\n' > "$W/m/cmd/x/y_test.go"
+run "$W/m" BUILD_ONLY=true; rc=$?
+check "a test that does not compile still fails" '[ $rc -ne 0 ]'
+
 echo "== a slow package or group warns before go test's 600s timeout"
 # A package past 480s of its 600s gets a warning while there is still room.
 # go is wrapped so a real go test run reports internal/q as having taken
