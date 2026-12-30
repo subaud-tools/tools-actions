@@ -505,7 +505,9 @@ proposed="$(git -C "$W/starter.git" rev-parse feat)"
 main="$(git -C "$W/starter.git" rev-parse main)"
 layer="$W/home/layer checkout"
 kempt_state "{\"repo_dir\":\"$repo\",\"repo_url\":\"$W/own\",\"layers\":[]}"
-printf 'git clone -q "$WALK_STARTER" "$HOME/layer checkout"\n' >"$W/layer.sh"
+# As kempt clones the starter: with a rule in the clone that sends its address
+# to itself, which must not win over the walk's.
+printf 'git clone -q -c "url.$WALK_STARTER.insteadOf=$WALK_STARTER" "$WALK_STARTER" "$HOME/layer checkout"\n' >"$W/layer.sh"
 # Clone again in the same walk shell after the setup process returns.
 echo 'if [ "$1" = run_setup_line ]; then git clone -q "$WALK_STARTER" "$HOME/outside"; fi' >>"$W/person.sh"
 walk_layer() {

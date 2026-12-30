@@ -340,9 +340,13 @@ run_setup_line() {
   layer_remote=""
   if [ -n "$WALK_STARTER_REF" ] && [ "$WALK_PERSON" = own-setup ]; then
     prepare_starter_layer
-    # Only setup and its children see the rewrite, never the walk's own git.
-    set -- env GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=url.file://$layer_remote.insteadOf" \
-      "GIT_CONFIG_VALUE_0=$WALK_STARTER" "$@"
+    # Only setup and its children see the rewrite, never the walk's own git. It
+    # is their system config: of two insteadOf rules as long, git takes the one
+    # it reads first, and kempt (0.182.5 on) keeps one of its own, that sends
+    # the starter's address to itself, in the clone.
+    printf '[url "file://%s"]\n\tinsteadOf = %s\n' "$layer_remote" "$WALK_STARTER" >"$layer_remote.gitconfig" ||
+      step_fail prepare_starter_layer "could not write the starter's rewrite"
+    set -- env GIT_CONFIG_SYSTEM="$layer_remote.gitconfig" "$@"
   fi
   # Its output goes straight to the terminal, as a person's does. For the
   # failure's one line it is read back from the recording, which asciinema
@@ -367,7 +371,7 @@ run_setup_line() {
     "$@" <"$WALK_EVIDENCE/setup.sh" || rc=$?
   fi
   if [ -n "$layer_remote" ]; then
-    rm -rf "$layer_remote"
+    rm -rf "$layer_remote" "$layer_remote.gitconfig"
     trap - EXIT
   fi
   # What the line printed is kept in setup-out.txt, for the failure's one
@@ -1036,7 +1040,7 @@ prepare_starter_layer() {
   [ -n "$WALK_STARTER_COMMIT" ] || step_fail prepare_starter_layer "no pull request head for $WALK_STARTER_REF"
   layer_remote="$(mktemp -d "${walk_tmp%/}/walk-starter.XXXXXXXX")" ||
     step_fail prepare_starter_layer "could not make a temporary starter repo"
-  trap 'rm -rf "$layer_remote"' EXIT
+  trap 'rm -rf "$layer_remote" "$layer_remote.gitconfig"' EXIT
   git init -q --bare -b main "$layer_remote" || step_fail prepare_starter_layer "could not initialize the starter repo"
   git -C "$layer_remote" fetch --quiet "$WALK_STARTER" "refs/heads/$WALK_STARTER_REF:refs/heads/main" ||
     step_fail prepare_starter_layer "could not fetch the starter's branch $WALK_STARTER_REF as main"
