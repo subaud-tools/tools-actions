@@ -19,17 +19,17 @@ PR is Dependabot's own before doing anything. The tested policy decision lives i
    `target-branch` fail loudly) and guards that the event is `pull_request` and
    the actor is `dependabot[bot]` (defense in depth — see the security model);
    on a non-PR event or a non-Dependabot actor it skips (exit 0), harmlessly.
-2. Runs `dependabot/fetch-metadata@v2.5.0` (an exact pin) to read the PR's
+2. Runs `dependabot/fetch-metadata@v3.1.0` (an exact pin) to read the PR's
    `update-type` and `package-ecosystem`.
 3. Evaluates the policy: merge when the PR targets `target-branch`, its ecosystem
    is in `allowed-ecosystems`, every dependency it updates is in
    `allowed-dependencies` (when that is set), and either the `update-type` is in
    `allowed-update-types` **or** it is an ungrouped docker **digest** bump and
-   `allow-docker-digest` is true. fetch-metadata@v2.5.0 can't parse a digest
-   bump's backticked commit message (`` Bumps node from `2fe369e` to `0e0ff40`. ``),
-   so BOTH `update-type` and `new-version` come out empty; a digest bump is
-   therefore recognised as `package-ecosystem == docker` + empty `update-type` +
-   empty `new-version` **and** a PR title matching Dependabot's digest shape
+   `allow-docker-digest` is true. fetch-metadata@v3.1.0 finds no
+   old version in a digest bump's backticked commit message (`` Bumps node from
+   `2fe369e` to `0e0ff40`. ``), so `update-type` mostly comes out empty; such a
+   digest bump is recognised as `package-ecosystem == docker` + empty
+   `update-type` **and** a PR title matching Dependabot's digest shape
    (`` Bump <image> from `<hex>` to `<hex>` ``). The title is read from the event
    payload via `env`, never interpolated into a shell. A PR against another
    branch, from a disallowed ecosystem, a major (absent from the default
@@ -50,7 +50,7 @@ PR is Dependabot's own before doing anything. The tested policy decision lives i
 | `allowed-update-types` | no | `version-update:semver-patch version-update:semver-minor` | Space/comma-separated fetch-metadata update-types that may auto-merge. Add `version-update:semver-major` to auto-merge majors (they wait by default). Must be non-empty and every token must be `version-update:semver-{patch,minor,major}`. |
 | `allowed-ecosystems` | no | `docker github-actions uv pip npm` | Space/comma-separated package-ecosystems whose PRs may auto-merge; any other ecosystem is skipped. Must not be empty. |
 | `allowed-dependencies` | no | `""` | Space/comma-separated dependency names (as fetch-metadata's `dependency-names` reports them, e.g. `subaud-tools/tools-actions`) that may auto-merge. Empty means no filter; when set, a PR merges only if every dependency it updates is on the list. |
-| `allow-docker-digest` | no | `true` | Auto-merge docker digest bumps (docker ecosystem with an empty update-type and empty new-version whose PR title matches Dependabot's `` Bump <image> from `<hex>` to `<hex>` `` shape). `true`/`false`. |
+| `allow-docker-digest` | no | `true` | Auto-merge docker digest bumps (docker ecosystem with an empty update-type whose PR title matches Dependabot's `` Bump <image> from `<hex>` to `<hex>` `` shape). `true`/`false`. |
 
 Everything is a **policy** input; no calling-project fact (repo, org, branch,
 package, required-check name) is baked in. The required checks the merge waits on
@@ -147,7 +147,7 @@ guaranteed:
 
 Group the SemVer ecosystems by `minor`/`patch` so one PR carries the safe bumps;
 leave **docker ungrouped** (one PR per image) so a digest bump reports
-single-dependency metadata with an empty `update-type` and empty `new-version`,
+single-dependency metadata with an empty `update-type`
 and a per-image PR title (`` Bump <image> from `<hex>` to `<hex>` ``) — which is
 exactly what the digest rule keys on. Grouping docker would make fetch-metadata
 report the group as a semver-major and defeat digest auto-merge:
@@ -214,7 +214,7 @@ Dependabot), not Actions secrets.
 - **Least privilege.** The job needs exactly `contents: write` (enable
   auto-merge) and `pull-requests: write` (mark the PR for auto-merge). The
   top-level workflow declares `permissions: {}` so no other scope is ambient.
-- **Exact pins.** `dependabot/fetch-metadata` is pinned to `v2.5.0`; callers pin
+- **Exact pins.** `dependabot/fetch-metadata` is pinned to `v3.1.0`; callers pin
   this action to an exact `subaud-tools/tools-actions/dependabot-automerge@vX.Y.Z`.
 
 ## Scope

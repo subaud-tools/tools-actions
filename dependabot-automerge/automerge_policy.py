@@ -10,14 +10,10 @@ Environment
 -----------
 * ``ACTOR``                — ``github.actor``; must be ``dependabot[bot]``.
 * ``UPDATE_TYPE``          — ``steps.meta.outputs.update-type`` (e.g.
-  ``version-update:semver-patch``; EMPTY for a single-dependency docker digest
-  bump). fetch-metadata@v2.5.0 derives the version from the commit message with
-  ``/^Bumps .* from (?<from>v?\d[^ ]*) to (?<to>v?\d[^ ]*)\.$/m``
-  (``src/dependabot/update_metadata.ts``). A digest bump's message is
-  ``Bumps node from `2fe369e` to `0e0ff40`.`` — the version is wrapped in
-  backticks, which are not digits, so the regex never matches: ``next`` falls
-  back to ``''`` and ``calculateUpdateType('', '')`` returns ``''``. So for a
-  REAL digest bump BOTH ``update-type`` and ``new-version`` come out empty.
+  ``version-update:semver-patch``; mostly EMPTY for a single-dependency docker
+  digest bump). fetch-metadata@v3.1.0 works it out from the old and the new
+  version, and a digest bump's message, ``Bumps node from `2fe369e` to
+  `0e0ff40`.``, has no old version it can read.
 * ``PACKAGE_ECOSYSTEM``    — ``steps.meta.outputs.package-ecosystem``.
 * ``BASE_REF``             — ``github.event.pull_request.base.ref``; the branch
   the PR targets. Must equal ``TARGET_BRANCH`` or the PR is skipped (the source
@@ -33,14 +29,14 @@ Environment
 * ``ALLOWED_ECOSYSTEMS``   — space/comma-separated package-ecosystems that may
   auto-merge (the source allowed docker, github-actions, uv, pip, npm). A PR
   whose ecosystem is not in this list is skipped. Empty is a misuse.
-* ``NEW_VERSION``           — ``steps.meta.outputs.new-version``. Empty for a
-  real digest bump (see ``UPDATE_TYPE`` above).
+* ``NEW_VERSION``           — ``steps.meta.outputs.new-version``, for the log
+  only. A digest bump reports the image's tag here (``22-alpine``).
 * ``TITLE``                 — ``github.event.pull_request.title``. Passed through
   env (NEVER interpolated into a shell); the actor is gated to
   ``dependabot[bot]`` and only a user with write access can edit a title, so it
   is trustworthy for classification here. A real digest bump's title looks like
   ``Bump node from `2fe369e` to `0e0ff40``` — this is how we tell a digest bump
-  (empty update-type + empty new-version) apart from a docker *tag* change that
+  (empty update-type) apart from a docker *tag* change that
   fetch-metadata also can't parse (e.g. ``Bump python from `bookworm` to
   `trixie```), which stays a loud failure.
 * ``ALLOWED_DEPENDENCIES`` — space/comma-separated dependency names that may
@@ -50,7 +46,7 @@ Environment
 * ``DEPENDENCY_NAMES``     — ``steps.meta.outputs.dependency-names``, the
   comma-separated names fetch-metadata reports for the PR.
 * ``ALLOW_DOCKER_DIGEST``  — ``true``/``false``. A docker *digest* bump carries
-  an empty update-type AND an empty new-version; docker is ungrouped (one PR per
+  an empty update-type; docker is ungrouped (one PR per
   image) so such a PR whose ``TITLE`` matches Dependabot's digest-bump shape
   (``Bump <image> from `<hex>` to `<hex>```) is exactly a digest bump. A docker
   PR with an empty update-type that is NOT a recognisable digest bump fails
@@ -74,10 +70,9 @@ MERGE = 0
 SKIP = 10
 MISUSE = 1
 
-# A docker digest bump carries an empty update-type AND an empty new-version (see
-# the module docstring: fetch-metadata can't parse the backticked commit
-# message). So would a docker PR for a change fetch-metadata simply failed to
-# classify (e.g. a ``bookworm`` -> ``trixie`` tag change). What actually
+# A docker digest bump carries an empty update-type (see the module docstring:
+# fetch-metadata finds no old version in the backticked commit message). So would
+# a docker PR for a change fetch-metadata simply failed to classify (e.g. a ``bookworm`` -> ``trixie`` tag change). What actually
 # distinguishes a digest bump is the PR TITLE: Dependabot writes
 # ``Bump <image> from `<hex>` to `<hex>``` (an optional conventional-commit
 # prefix like ``chore(deps): `` and a trailing ``in <path>`` may wrap it). The
@@ -135,13 +130,13 @@ def decide(
 
     A PR merges only when it is Dependabot's own, targets the one permitted
     branch, is in an allowed ecosystem, AND either its update-type is explicitly
-    allowed or it is an ungrouped docker digest bump (empty update-type AND empty
-    new-version whose PR ``title`` matches Dependabot's digest-bump shape) and
+    allowed or it is an ungrouped docker digest bump (empty update-type
+    and a PR ``title`` that matches Dependabot's digest-bump shape) and
     digest bumps are permitted. Everything else — majors, unknown types, a PR
     against the wrong branch or from a disallowed ecosystem — waits.
 
     No silent fail-open: a docker PR with an empty update-type that is NOT a
-    recognisable digest bump (a non-empty new-version, or a title that does not
+    recognisable digest bump (a title that does not
     match Dependabot's ``Bump <image> from `<hex>` to `<hex>``` shape, e.g. a
     ``bookworm`` -> ``trixie`` tag change) returns ``MISUSE`` so the step fails
     loudly rather than merging an unclassified change.
@@ -167,14 +162,14 @@ def decide(
     if update_type and update_type in allowed_types:
         return MERGE, f"update-type {update_type} is in the allow-list"
     if allow_docker_digest and ecosystem == "docker" and update_type == "":
-        if new_version == "" and _TITLE_DIGEST_RE.match(title):
+        if _TITLE_DIGEST_RE.match(title):
             return MERGE, (
-                "docker digest bump (empty update-type and new-version; PR title "
+                "docker digest bump (empty update-type; PR title "
                 f"{title!r} matches Dependabot's digest-bump shape)"
             )
         return MISUSE, (
             "docker PR has an empty update-type but is not a recognisable digest "
-            f"bump: new-version {new_version!r} must be empty and the PR title "
+            f"bump (new-version {new_version!r}): the PR title "
             f"{title!r} must match Dependabot's 'Bump <image> from `<hex>` to "
             "`<hex>`' shape; refusing to merge an unclassified docker change "
             "rather than fail open"
