@@ -113,7 +113,7 @@ else
     || { echo "::error::go-release: could not read $url back (the role needs s3:GetObject on dl/*)"; exit 1; }
   now="$(cat "$theirs")"
   [[ $now =~ $either ]] \
-    || { echo "::error::go-release: /dl/$DL_TOOL/early holds no version; write the newest one there, then run this again"; exit 1; }
+    || { echo "::error::go-release: /dl/$DL_TOOL/early holds no version; write the newest one there by hand and invalidate it (a re-run does not get this far)"; exit 1; }
   if newer "$now" "$VERSION"; then
     echo "not moving /dl/$DL_TOOL/early: $now is newer"
   else

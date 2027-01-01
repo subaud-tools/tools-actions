@@ -408,7 +408,7 @@ early_run 1.7.1-rc.2 1.7.0 true false FAKE_EARLY_NOREAD=1
 check "an early that cannot be read fails the step and is not overwritten" '[ $rc -ne 0 ] && early_is 1.7.0 && invalidated && grep -q "^::error::go-release: could not read s3://bkt/dl/demo/early back" "$W/log"'
 for bad in "<html>" "" "1.7" "1.7.0-beta.1" "v1.7.0" $'1.7.0\n1.7.1'; do
   early_run 1.7.1-rc.2 "$bad" true false
-  check "an early that holds no version ($(printf '%q' "$bad")) fails the step and is not overwritten" '[ $rc -ne 0 ] && early_is "$bad" && invalidated && grep -q "^::error::go-release: /dl/demo/early holds no version" "$W/log"'
+  check "an early that holds no version ($(printf '%q' "$bad")) fails the step and is not overwritten" '[ $rc -ne 0 ] && early_is "$bad" && invalidated && grep -q "^::error::go-release: /dl/demo/early holds no version; write the newest one there by hand and invalidate it" "$W/log"'
 done
 early_run 1.7.1-beta.1 1.7.0 true false
 check "a VERSION with another suffix still releases, leaves early and says so" '[ $rc -eq 0 ] && early_is 1.7.0 && ! grep -q "dl/demo/early" "$W/calls" && invalidated && grep -q "^not moving /dl/demo/early: 1.7.1-beta.1 is not X.Y.Z or X.Y.Z-rc.N$" "$W/log"'
