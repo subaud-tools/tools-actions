@@ -31,6 +31,8 @@ while IFS= read -r line; do
     if [ "${SIGN:-true}" = true ] && [ "$goos" = darwin ]; then
       codesign --sign "$GO_RELEASE_SIGN_IDENTITY" --options runtime --timestamp --force "$out"
     fi
-    echo "built $out"
+    # Read from the binary itself: the Go that compiled it.
+    with="$(go version "$out")"
+    echo "built $out with ${with##* }"
   done
 done <<< "$BINARIES"

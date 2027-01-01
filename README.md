@@ -21,6 +21,8 @@ release:
 - [`setup-release`](setup-release/README.md): publishes a release with no
   program (a built setup bundle, its checksum, receipt and signature, and
   `latest`) to a download page, with go-release's own publish scripts.
+- [`setup-go`](setup-go/README.md): installs the newest patch of the Go minor
+  `go.mod` names, so tests and releases take Go's fixes by themselves.
 - [`go-ci`](go-ci/README.md): the family Go gate (gofmt, vet, golangci-lint,
   race tests, cross-build), and `go-ci/local.sh` to run it locally.
 - [`skill-check`](skill-check/README.md): fails on any tracked `SKILL.md` pi
@@ -67,7 +69,7 @@ Callers must pin the action to an exact release tag, never a branch or
 - uses: subaud-tools/tools-actions/<action>@vX.Y.Z
 ```
 
-`<action>` is the directory name, e.g. `subaud-tools/tools-actions/fork-sync@v0.33.1`.
+`<action>` is the directory name, e.g. `subaud-tools/tools-actions/fork-sync@v0.34.0`.
 Floating references (`@main`, `@v1`, no tag at all) are not supported and
 must not be used.
 
