@@ -110,7 +110,8 @@ With `test-limit: "90"` the gate fails when the tests take more than 90
 seconds: `::error::go-ci: the tests took 104s, over the limit of 90s: clear
 some out first`. It keeps a small set of tests small. The time is the sum of
 the seconds `go test` reports for each package, and of each group's where the
-repo has [groups](#test-groups), rounded up to a second. Packages that run side
+repo has [groups](#test-groups), rounded up to a second. A group is timed in whole
+seconds, so leave about a second of room for each. Packages that run side
 by side each count in full, and building the tests doesn't count. Every run
 that tests prints the sum (`go-ci: the tests took 62s`), so read it from a few
 runs before you choose a limit. Without the input there is no limit; one that

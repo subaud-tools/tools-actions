@@ -280,11 +280,14 @@ run "$W/g" TEST_LIMIT_SECS=1; rc=$?
 check "with groups, tests over the limit fail the gate" '[ $rc -ne 0 ] && grep -Eq "^::error::go-ci: the tests took [0-9]+s, over the limit of 1s: clear some out first$" "$W/log" || { tail -5 "$W/log"; false; }'
 unset MARK
 mkmod "$W/m" "$clean"
-printf 'package main\n\nimport (\n\t"testing"\n\t"time"\n)\n\nfunc TestSleeps(_ *testing.T) { time.Sleep(2 * time.Second) }\n' > "$W/m/cmd/x/x_test.go"
-run "$W/m" TEST_LIMIT_SECS=1; rc=$?
-check "tests over the limit fail the gate, with their time and the limit" '[ $rc -ne 0 ] && grep -Eq "^::error::go-ci: the tests took [0-9]+s, over the limit of 1s: clear some out first$" "$W/log" || { tail -5 "$W/log"; false; }'
+printf 'package main\n\nimport (\n\t"testing"\n\t"time"\n)\n\nfunc TestSleeps(_ *testing.T) { time.Sleep(1200 * time.Millisecond) }\n' > "$W/m/cmd/x/x_test.go"
+mkdir -p "$W/m/cmd/y" && cp "$W/m/cmd/x/"*.go "$W/m/cmd/y/"
+run "$W/m" TEST_LIMIT_SECS=2; rc=$? # neither package is over it alone
+check "packages over the limit together fail the gate, with their time and the limit" '[ $rc -ne 0 ] && grep -Eq "^::error::go-ci: the tests took [0-9]+s, over the limit of 2s: clear some out first$" "$W/log" || { tail -5 "$W/log"; false; }'
 run "$W/m" TEST_LIMIT_SECS=30; rc=$?
 check "tests under the limit pass, and their time and the limit are printed" '[ $rc -eq 0 ] && grep -Eq "^go-ci: the tests took [0-9]+s, within the limit of 30s$" "$W/log" || { tail -5 "$W/log"; false; }'
+run "$W/m" TEST_LIMIT_SECS=90s; rc=$?
+check "a limit that is no number fails the gate" '[ $rc -ne 0 ] && grep -q "^::error::go-ci: the test limit must be a whole number" "$W/log" || { tail -5 "$W/log"; false; }'
 run "$W/m"; rc=$?
 check "with no limit the same tests pass, and their time is printed" '[ $rc -eq 0 ] && grep -Eq "^go-ci: the tests took [0-9]+s$" "$W/log" || { tail -5 "$W/log"; false; }'
 
