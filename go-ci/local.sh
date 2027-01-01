@@ -94,6 +94,9 @@ if [ -z "${GOTOOLCHAIN:-}" ]; then
 fi
 
 echo "go-ci local: tools-actions $ver, golangci-lint ${want:-as installed}, $GOTOOLCHAIN"
+# As in CI, nobody is there to answer: from a terminal, a test that asks a
+# question would wait for it until go test's time limit.
+exec < /dev/null
 gate=(env RACE="${RACE:-false}" FAMILY_CONFIG="$dir/golangci.yml" SKILL_CHECK_DIR="$cache/$ver/skill-check"
   NOTICES_SH="$cache/$ver/go-release/notices.sh" NOTICES_CACHE="$cache/npm"
   SKILL_CHECK_CACHE="$cache/$ver/skill-check/npm" bash "$dir/ci.sh")

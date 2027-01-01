@@ -7,6 +7,7 @@
 # check() evaluates its condition later, so conditions are single-quoted.
 # shellcheck disable=SC2016,SC2034
 set -uo pipefail
+exec < /dev/null # a case that reads says what
 HERE="$(cd "$(dirname "$0")" && pwd)"
 A="$(cd "$HERE/.." && pwd)"
 pass=0; failn=0
@@ -20,6 +21,7 @@ mkdir -p "$W/pub/v9.9.9/go-ci"
 cat > "$W/pub/v9.9.9/go-ci/ci.sh" <<'GATE'
 #!/usr/bin/env bash
 echo "gate v9.9.9 ran in $PWD with FAMILY_CONFIG=$FAMILY_CONFIG RACE=${RACE:-} TARGETS=${TARGETS:-}"
+echo "typed=$(cat)"
 echo "notices sh=${NOTICES_SH:-unset} cache=${NOTICES_CACHE:-unset}"
 echo "skill-check dir=${SKILL_CHECK_DIR:-unset} cache=${SKILL_CHECK_CACHE:-unset}"
 [ -f "$FAMILY_CONFIG" ] || { echo "no config"; exit 3; }
@@ -62,6 +64,9 @@ check "caches the fetched files" '[ -f "$W/cache/tools-actions/v9.9.9/go-ci/ci.s
 check "fetches that version's skill-check beside go-ci" '( for f in run.sh check.mjs package.json package-lock.json; do grep -qx "served $f" "$W/cache/tools-actions/v9.9.9/skill-check/$f" || exit 1; done ) && [ -f "$W/cache/tools-actions/v9.9.9/skill-check/.complete" ]'
 check "the gate runs that skill-check, its npm install cached under the version" 'grep -q "skill-check dir=$W/cache/tools-actions/v9.9.9/skill-check cache=$W/cache/tools-actions/v9.9.9/skill-check/npm" "$W/log"'
 check "fetches that version's notices check, and the gate runs it" 'c="$W/cache/tools-actions"; grep -qx "served main.go" "$c/v9.9.9/go-release/notices/main.go" && grep -qx "notices sh=$c/v9.9.9/go-release/notices.sh cache=$c/npm" "$W/log"'
+
+echo someone > "$W/typed"; run < "$W/typed"
+check "nobody answers the gate's tests, as in CI" 'grep -qx "typed=" "$W/log"'
 
 run RACE=true
 check "RACE=true runs the race check here too" 'grep -q "RACE=true " "$W/log"'
