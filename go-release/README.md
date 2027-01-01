@@ -21,6 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       tag: { description: "Existing tag to rebuild; empty = rc pre-release", required: false, default: "" }
+      next: { description: "With no tag: the version the pre-release leads to", required: false, default: "" }
 permissions: { contents: write, id-token: write }
 jobs:
   release:
@@ -30,10 +31,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ inputs.tag }}" }
       - id: rel
-        uses: subaud-tools/tools-actions/release-version@v0.35.0
-        with: { mode: version-file, dispatch-tag: "${{ inputs.tag }}" }
+        uses: subaud-tools/tools-actions/release-version@v0.36.0
+        with: { mode: version-file, dispatch-tag: "${{ inputs.tag }}", next: "${{ inputs.next }}" }
       - if: steps.rel.outputs.skip != 'true'
-        uses: subaud-tools/tools-actions/go-release@v0.35.0
+        uses: subaud-tools/tools-actions/go-release@v0.36.0
         with:
           binaries: |
             kempt=./cmd/kempt
