@@ -117,6 +117,7 @@ for variant in root mono; do
   check "branch keeps upstream name/version" '[ "$(git -C "$S/origin.git" show publish:${D:+$D/}package.json | node -pe "JSON.parse(require(\"fs\").readFileSync(0)).name")" = "upstream-pkg" ]'
   check "branch pushed rebased (has upstream 1.1.0)" 'git -C "$S/origin.git" show publish:${D:+$D/}package.json | grep -q 1.1.0'
   check "patch preserved on branch" 'git -C "$S/origin.git" show publish:${D:+$D/}src.txt | grep -q "OUR PATCH"'
+  check "trial branch removed" '[ "$(git -C "$S/origin.git" for-each-ref --format="%(refname:short)" refs/heads | grep -c fork-sync-push-check)" = 0 ]'
   check "tag pushed" 'git -C "$S/origin.git" rev-parse -q --verify refs/tags/v1.1.0-subaud-tools.2 >/dev/null'
   check "publishes with --ignore-scripts + provenance" 'grep -E "npm publish .*--provenance.*--ignore-scripts" "$SHIM_LOG" >/dev/null'
 
@@ -199,6 +200,16 @@ for variant in root mono; do
   check "publish failure: branch not pushed" '! git -C "$S/origin.git" show publish:${D:+$D/}package.json | grep -q 1.3.0'
   check "publish failure: exactly ONE issue filed" '[ "$(grep -c "^gh issue create" "$SHIM_LOG")" = 1 ]'
   check "issue dedupe uses list, not search" '! grep -q -- "--search" "$SHIM_LOG"'
+
+  # GitHub refuses a push that changes a workflow file when the token lacks the
+  # workflows permission. Seen on pi-schedule: published daily, never pushed.
+  setup "$variant-pushrefused" "$D"; export UP_PATH="$S/up"
+  upstream_bump "$D" 1.8.0 0
+  printf '#!/bin/sh\n[ "$3" = 0000000000000000000000000000000000000000 ] && exit 0\necho "refusing to allow a GitHub App to update workflow" >&2; exit 1\n' > "$S/origin.git/hooks/update"; chmod +x "$S/origin.git/hooks/update"
+  run PKG_DIR="$PKG_DIR_ENV"
+  check "push refused: nonzero exit" '[ $RC -ne 0 ]'
+  check "push refused: nothing published" '! grep -q "npm publish" "$SHIM_LOG"'
+  check "push refused: issue names phase" 'grep -q "phase.*push-check" "$SHIM_LOG"'
 
   setup "$variant-dedupe" "$D"; export UP_PATH="$S/up"
   upstream_bump "$D" 1.7.0 0

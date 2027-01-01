@@ -99,8 +99,11 @@ on_error() {
   if [ "${BASHPID:-$$}" != "$$" ]; then exit "$rc"; fi
   trap - ERR
   git rebase --abort >/dev/null 2>&1 || true
+  local published_note="Nothing was published."
+  [ "$PHASE" = publish ] && published_note="See on npm whether \`${PKG_NAME}@${new_ver}\` is out."
+  [ "$PHASE" = push ] && published_note="\`${PKG_NAME}@${new_ver}\` is already on npm, but the branch or its tag was not pushed."
   open_issue "upstream-sync failed: ${PKG_NAME}" \
-    "The upstream-sync run failed in phase \`${PHASE}\` (line ${line}, exit ${rc}). Nothing was published after the failure point." \
+    "The upstream-sync run failed in phase \`${PHASE}\` (line ${line}, exit ${rc}). ${published_note}" \
     || echo "::warning::Could not open tracking issue."
   echo "::error::upstream-sync failed in phase ${PHASE}."
   exit "$rc"
@@ -228,6 +231,12 @@ if [ "$DRY_RUN" = "true" ]; then
   echo "DRY RUN OK: would publish ${PKG_NAME}@${new_ver} and push ${BRANCH} + tag ${TAG_PREFIX}${new_ver}."
   exit 0
 fi
+# A publish can't be taken back, so first see that GitHub takes the push: it
+# refuses this token a commit that changes a workflow file, on any branch.
+PHASE="push-check"
+git push --force origin "HEAD:refs/heads/fork-sync-push-check"
+git push origin --delete fork-sync-push-check
+PHASE="publish"
 # --ignore-scripts: the copy is already built (BUILD_CMD) and lives outside the
 # repo, so upstream lifecycle hooks (monorepo-relative builds, "publish via CI"
 # guards) would fail or misfire here.
