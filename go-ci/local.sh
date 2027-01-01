@@ -82,7 +82,7 @@ fi
 # version found is used.
 [ -f go.mod ] || die "no go.mod here: run from the module root"
 if [ -z "${GOTOOLCHAIN:-}" ]; then
-  gov="$(GO_NEWEST_CACHE="$cache/go" bash "$cache/$ver/setup-go/newest.sh" go.mod)" || die "can't tell which Go go.mod asks for (above)"
+  gov="$(GO_NEWEST_CACHE="$cache/go" GO_DL_RETRIES="${GO_DL_RETRIES:-0}" bash "$cache/$ver/setup-go/newest.sh" go.mod)" || die "can't tell which Go go.mod asks for (above)"
   export GOTOOLCHAIN="go$gov"
 fi
 

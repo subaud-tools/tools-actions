@@ -26,8 +26,9 @@ minor="$(printf '%s' "$line" | grep -oE '^[0-9]+\.[0-9]+' || true)"
 [ -n "$minor" ] || die "$mod: can't read the go line '$line'"
 
 url="${GO_DL_JSON:-https://go.dev/dl/?mode=json&include=all}"
+# A transfer that fails halfway leaves part of the list: never read that.
 # -S: curl's own error lands in the log beside ours.
-list="$(curl -fsSL --retry "${GO_DL_RETRIES:-3}" --retry-all-errors --max-time 60 "$url" || true)"
+list="$(curl -fsSL --retry "${GO_DL_RETRIES:-3}" --retry-all-errors --connect-timeout 5 --max-time 60 "$url")" || list=""
 newest="$(printf '%s' "$list" | grep -oE "\"go${minor//./\\.}\.[0-9]+\"" | tr -d '"' | sed 's/^go//' | sort -t. -k3,3n | tail -1 || true)"
 
 if [ -n "$newest" ]; then

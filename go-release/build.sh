@@ -32,6 +32,7 @@ while IFS= read -r line; do
       codesign --sign "$GO_RELEASE_SIGN_IDENTITY" --options runtime --timestamp --force "$out"
     fi
     # Read from the binary itself: the Go that compiled it.
-    echo "built $out with $(go version "$out" | awk '{print $NF}')"
+    with="$(go version "$out")"
+    echo "built $out with ${with##* }"
   done
 done <<< "$BINARIES"

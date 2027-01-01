@@ -38,6 +38,9 @@ check "a toolchain line is used as written, without the network" 'said 1.26.9'
 echo "== failures"
 gomod 'go 1.26.4'; run GO_DL_JSON=file:///nonexistent
 check "a list that can't be read fails, printing no version and naming the address" '[ "$rc" -ne 0 ] && [ ! -s "$W/out" ] && grep -q "file:///nonexistent" "$W/err"'
+mkdir -p "$W/bin"; printf '#!/bin/sh\nprintf %%s "[{\\"version\\": \\"go1.26.9\\"},"\nexit 18\n' > "$W/bin/curl"; chmod +x "$W/bin/curl"
+run PATH="$W/bin:$PATH"
+check "a download that breaks off halfway fails: part of the list is never used" '[ "$rc" -ne 0 ] && [ ! -s "$W/out" ]'
 echo '<html>maintenance</html>' > "$W/bad.json"; run GO_DL_JSON="file://$W/bad.json"
 check "a list without the minor fails and names it" '[ "$rc" -ne 0 ] && [ ! -s "$W/out" ] && grep -q "1.26" "$W/err"'
 printf 'module example.com/x\n' > "$W/go.mod"; run

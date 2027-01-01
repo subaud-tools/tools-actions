@@ -243,6 +243,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./setup-go
+        id: go
         with:
           go-version-file: setup-go/tests/fixture/go.mod
           cache: "false"
@@ -261,11 +262,12 @@ jobs:
       # script. The step above ran the action on a go.mod that says 1.26.0.
       - name: setup-go tests
         shell: bash
+        env:
+          V: ${{ steps.go.outputs.go-version }}
         run: |
           set -euo pipefail
           bash setup-go/tests/test.sh
-          v="$(bash setup-go/newest.sh setup-go/tests/fixture/go.mod)"
-          [ "$v" != 1.26.0 ] && [ "$(go env GOVERSION)" = "go$v" ] || { echo "::error::setup-go installed $(go env GOVERSION), not go$v"; exit 1; }
+          [ "$V" != 1.26.0 ] && [ "$(go env GOVERSION)" = "go$V" ] || { echo "::error::setup-go picked '$V' and installed $(go env GOVERSION)"; exit 1; }
       - name: go-ci tests
         shell: bash
         env:
