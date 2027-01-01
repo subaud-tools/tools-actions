@@ -64,10 +64,13 @@ muda check fork-sync \
 **Trigger:** GitHub issue on a fork (you're @mentioned), red run.
 
 1. Read the issue: it names the **phase** (`rebase`, `test`, `build`,
-   `publish`, `push`) and links the run.
+   `push-check`, `publish`, `push`) and links the run.
    - `rebase` → a genuine conflict with our source patches → **catch-up rebase** (below).
    - `test` → upstream changed something our patch depends on; reproduce with
      the fork's `test_cmd` locally after rebasing (below).
+   - `push-check` → GitHub refused the push, so nothing was published; upstream
+     changed a workflow file, which the run's token may not push → **catch-up
+     rebase** (below), pushed by hand.
    - `publish` → almost always npm config → **npm errors** (below).
 2. Read the run log without the noise:
 

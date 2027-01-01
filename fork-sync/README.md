@@ -33,7 +33,8 @@ bumps the pin in each fork when this repo releases.
 - **`upstream-sync`** (daily, and on demand) checks out `publish` with
   full history, rebases onto upstream, runs `test_cmd`, runs `build_cmd`,
   copies the package to an isolated directory, stamps the scoped name /
-  `<upstream-version>-subaud-tools.N` / repo URLs there, and publishes via **npm
+  `<upstream-version>-subaud-tools.N` / repo URLs there, sees that GitHub takes
+  the push (on a branch it then deletes), and publishes via **npm
   OIDC trusted publishing** with provenance. Then it force-pushes the rebased
   branch and tags `<tag_prefix><version>`.
 - **Anything wrong fails loud**: a rebase conflict, a test failure, a build or
@@ -81,7 +82,7 @@ jobs:
   sync:
     runs-on: ubuntu-26.04
     steps:
-      - uses: subaud-tools/tools-actions/fork-sync@v0.40.0
+      - uses: subaud-tools/tools-actions/fork-sync@v0.40.1
         with:
           upstream_repo: "example-org/widget"
           upstream_branch: "main"
