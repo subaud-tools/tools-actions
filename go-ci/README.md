@@ -35,8 +35,10 @@ Offline, it uses the last version it found and says so. It sets `GOTOOLCHAIN`
 to that version, so Go fetches it once; a `GOTOOLCHAIN` you set yourself is
 kept. Every repo's justfile
 calls it through one standard recipe. One thing differs from CI: it runs
-without `-race`, which about doubles the work and which CI runs on every pull
-request. So a data race shows in the pull request, not before the push;
+without `-race`, which about doubles the work and which CI runs whenever it
+tests a tree. So a data race shows in the pull request, not before the push.
+Code that only runs on a Mac (`*_darwin.go`) CI's Linux gate never runs: after
+changing such code to do things side by side, look for races yourself.
 `RACE=true just gate` looks for it here:
 
 ```just

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the family Go gate locally, at exactly the tools-actions version this
 # repo's CI pins, so `just verify` (and the pre-push hook) and CI check
-# the same things but for the race check (5 below). Every repo's justfile calls this through one standard recipe.
+# the same things but for the race check (5 below). Every repo's justfile calls
+# this through one standard recipe.
 #
 # 1. Read the `subaud-tools/tools-actions/go-ci@vX.Y.Z` pin from
 #    .github/workflows/ci.yml (the one pin Dependabot bumps).
@@ -15,8 +16,9 @@
 # 4. Run Go at the version CI installs for go.mod (setup-go/newest.sh, fetched
 #    like the rest), not whatever Go is on PATH.
 # 5. Run the gate with the settings CI uses, but without the race check
-#    (RACE=false): it about doubles the work, and CI runs it on every pull
-#    request. RACE=true runs it here too.
+#    (RACE=false): it about doubles the work, and CI runs it whenever it tests
+#    a tree. RACE=true runs it here too; for code that only runs on a Mac that
+#    is the only place, as CI's gate is on Linux.
 #
 # Env: TOOLS_ACTIONS_BASE (default https://raw.githubusercontent.com/subaud-tools/tools-actions),
 #      GOLANGCI_DL_BASE (default https://github.com/golangci/golangci-lint/releases/download),
