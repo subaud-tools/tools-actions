@@ -8,9 +8,9 @@ It builds, signs and notarizes nothing and makes no GitHub release. It runs in y
 |---|---|
 | receipt key | fails first, before anything else, without `receipt-key-arn` (go-release's `require-receipt-key.sh`) |
 | bundle | `bundle` must be a non-empty gzipped tar, and `tool` letters, digits, `.` `_` `+` `-` only; otherwise it fails before anything is sent |
-| `/dl` | `/dl/<tool>/<version>/<tool>_setup.tar.gz` (whatever the bundle's own name), its `.sha256` (two-space shasum, bare asset name), `.receipt` and `.receipt.sig`, immutable and write-once; then, last, `/dl/<tool>/latest` (bare semver, 60 s) and a CloudFront invalidation **only** for a created, non-prerelease release that no release tag on origin (`<prefix>X.Y.Z`, `-rc` tags not counted) outranks |
+| `/dl` | `/dl/<tool>/<version>/<tool>_setup.tar.gz` (whatever the bundle's own name), its `.sha256` (two-space shasum, bare asset name), `.receipt` and `.receipt.sig`, immutable and write-once; then `/dl/<tool>/latest` (bare semver, 60 s) and a CloudFront invalidation **only** for a created, non-prerelease release that no release tag on origin (`<prefix>X.Y.Z`, `-rc` tags not counted) outranks; then `/dl/<tool>/early` (the newest version, trial or finished) for every created release newer than what it holds |
 
-The `/dl` step is go-release's `publish-dl.sh`, run as it is: the receipts, the write-once rule and how `latest` moves are exactly go-release's (see [go-release's Receipts](../go-release/README.md#receipts) and [A published version is write-once](../go-release/README.md#a-published-version-is-write-once)), and its error lines start `go-release:`. The bundle is staged alone in a `dist/` of its own, so nothing else in your checkout (your own `dist/` included) is published; the release tags are read from your checkout's `origin`.
+The `/dl` step is go-release's `publish-dl.sh`, run as it is: the receipts, the write-once rule and how `latest` and `early` move are exactly go-release's (see [go-release's Receipts](../go-release/README.md#receipts), [latest and early](../go-release/README.md#latest-and-early) and [A published version is write-once](../go-release/README.md#a-published-version-is-write-once)), and its error lines start `go-release:`. The bundle is staged alone in a `dist/` of its own, so nothing else in your checkout (your own `dist/` included) is published; the release tags are read from your checkout's `origin`.
 
 ## Inputs
 
@@ -20,11 +20,11 @@ The `/dl` step is go-release's `publish-dl.sh`, run as it is: the receipts, the 
 | `tool` | yes | | Tool name in `/dl/<tool>/`: the `tool` of kempt's download step |
 | `tag` | yes | | The release tag (`v1.2.3` or `<tool>/v1.2.3`); it must end with `v<version>` |
 | `version` | yes | | Bare semver (`1.2.3`, `1.2.3-rc.1`) |
-| `create` | yes | | `"true"` for a new release; `"false"` (a re-publish) never moves `latest` |
-| `prerelease` | yes | | `"true"` never moves `latest` |
+| `create` | yes | | `"true"` for a new release; `"false"` (a re-publish) never moves `latest` or `early` |
+| `prerelease` | yes | | `"true"` never moves `latest`; it still moves `early` |
 | `dl-role-arn` | yes | | IAM role the job assumes (OIDC) to write the downloads bucket |
 | `dl-bucket` | yes | | Downloads bucket |
-| `dl-distribution-id` | yes | | CloudFront distribution to invalidate `/dl/<tool>/latest` on |
+| `dl-distribution-id` | yes | | CloudFront distribution to invalidate `/dl/<tool>/latest` and `/dl/<tool>/early` on |
 | `receipt-key-arn` | yes | | KMS key that signs the receipts: `${{ vars.RELEASE_RECEIPT_KEY_ARN }}` |
 | `setup-go` | no | `"true"` | Install Go (the receipt check is built with it); `"false"` if your job already did |
 | `go-version-file` | no | `go.mod` | The go.mod whose Go to install ([`setup-go`](../setup-go/README.md)) |
@@ -55,7 +55,7 @@ jobs:
           printf 'tag=%s\ntool=%s\nversion=%s\nprerelease=%s\n' "$tag" "$tool" "$version" "$prerelease" >> "$GITHUB_OUTPUT"
       - env: { TOOL: "${{ steps.rel.outputs.tool }}" }
         run: bash release/build-bundle.sh "$TOOL" build/bundle.tar.gz
-      - uses: subaud-tools/tools-actions/setup-release@v0.36.0
+      - uses: subaud-tools/tools-actions/setup-release@v0.37.0
         with:
           bundle: build/bundle.tar.gz
           tool: ${{ steps.rel.outputs.tool }}

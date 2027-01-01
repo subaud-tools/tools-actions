@@ -67,7 +67,9 @@ chmod +x "$W/gitbin/git"
 # Fake aws for publish-dl: a bucket under $W/s3 (--no-overwrite keeps an
 # existing object, as S3 does on If-None-Match), and a KMS that signs with a
 # real Ed25519 test key, so the script's own verification is real.
-# FAKE_KMS_BAD signs other bytes, as a wrong key would.
+# FAKE_KMS_BAD signs other bytes, as a wrong key would. A missing object reads
+# as a 403, as it does for a role without s3:ListBucket; FAKE_S3_NOREAD refuses
+# every read, FAKE_EARLY_NOREAD only that of early.
 mkdir -p "$W/fakekms"
 cat > "$W/fakekms/main.go" <<'GOSRC'
 package main
@@ -111,6 +113,7 @@ case "$1 $2" in
     src="$3"; dst="$4"
     if [ "$src" = - ]; then cat > "$W/latest-body"; exit 0; fi
     if [[ $src == s3://* ]]; then
+      if [ -n "${FAKE_EARLY_NOREAD:-}" ] && [[ $src == */early ]]; then echo "fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden" >&2; exit 1; fi
       [ -z "${FAKE_S3_NOREAD:-}" ] && [ -f "$(obj "$src")" ] || { echo "fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden" >&2; exit 1; }
       if [ "$dst" = - ]; then cat "$(obj "$src")"; else cp "$(obj "$src")" "$dst"; fi
       exit 0
@@ -350,6 +353,66 @@ publish
 check "a published signature that does not verify fails" '[ $rc -ne 0 ] && grep -q "::error::go-release: the published receipt signature for lambda.zip does not verify" "$W/log" && ! grep -q "dl/demo/latest" "$W/calls"'
 rm -rf "$W/s3"; publish FAKE_S3_NOREAD=1
 check "a role that cannot read what is published fails, saying so" '[ $rc -ne 0 ] && [ "$(grep -c "::error::" "$W/log")" -eq 1 ] && grep -q "^::error::go-release: could not read s3://bkt/dl/demo/1.2.3/.*\.sha256 back (the role needs s3:GetObject on dl/\*)$" "$W/log" && ! grep -q "dl/demo/latest" "$W/calls"'
+rm -rf "$W/s3"
+
+echo "== early"
+# early_run VERSION BEFORE CREATED PROMOTE [ENV=...]: publishes one tarball as
+# demo VERSION, with /dl/demo/early holding BEFORE ("none": no such object).
+# Origin's only tag is the version's own unless FAKE_TAGS says otherwise.
+er="$W/early"; mkdir -p "$er/dist"; printf 'demo' > "$er/dist/demo_linux_amd64.tar.gz"
+( cd "$er/dist" && shasum -a 256 demo_linux_amd64.tar.gz > demo_linux_amd64.tar.gz.sha256 )
+early="$W/s3/bkt/dl/demo/early"
+early_again() { : > "$W/calls"; rm -f "$W/latest-body"; ( cd "$er" && env PATH="$W/gitbin:$PATH" FAKE_TAGS="v$1" DL_TOOL=demo BUCKET=bkt VERSION="$1" TAG="v$1" CREATED="$2" PROMOTE="$3" DISTRIBUTION_ID=EDIST "${@:4}" bash "$A/publish-dl.sh" ) > "$W/log" 2>&1; rc=$?; }
+early_run() {
+  rm -rf "$W/s3"; mkdir -p "$(dirname "$early")"
+  [ "$2" = none ] || printf '%s' "$2" > "$early"
+  early_again "$1" "$3" "$4" "${@:5}"
+}
+# early_is VERSION: early holds exactly those bytes.
+early_is() { printf '%s' "$1" | cmp -s - "$early"; }
+# invalidated NAME...: exactly these names were invalidated, in this order.
+invalidated() {
+  local n want=""
+  for n in "$@"; do want="${want}aws cloudfront create-invalidation --distribution-id EDIST --paths /dl/demo/$n"$'\n'; done
+  [ "$(grep create-invalidation "$W/calls")" = "${want%$'\n'}" ]
+}
+latest_is() { [ "$(cat "$W/latest-body" 2>/dev/null)" = "$1" ] && grep -q "^latest -> $1$" "$W/log"; }
+latest_left() { ! grep -q "dl/demo/latest" "$W/calls"; }
+
+early_run 1.7.1-rc.2 1.7.0 true false
+check "a trial version moves early up, and only early" '[ $rc -eq 0 ] && early_is 1.7.1-rc.2 && latest_left && invalidated early && grep -q "^early -> 1.7.1-rc.2$" "$W/log"'
+check "early is written after every receipt" '[ "$(grep -n "dl/demo/1\.7\.1-rc\.2/" "$W/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n "dl/demo/early" "$W/calls" | head -1 | cut -d: -f1)" ]'
+check "every write of early has the content-type and cache-control of latest" '[ "$(grep -c "^aws s3 cp [^ ]* s3://bkt/dl/demo/early " "$W/calls")" -eq 2 ] && [ "$(grep "^aws s3 cp [^ ]* s3://bkt/dl/demo/early " "$W/calls" | grep -vc -- "--content-type text/plain --cache-control public,max-age=60,must-revalidate")" -eq 0 ]'
+early_run 1.7.1-rc.10 1.7.1-rc.9 true false
+check "rc numbers compare as numbers: rc.10 over rc.9" '[ $rc -eq 0 ] && early_is 1.7.1-rc.10 && latest_left && invalidated early'
+early_run 1.7.1 1.7.1-rc.10 true true
+check "a finished version is newer than its trial versions, and moves both" '[ $rc -eq 0 ] && early_is 1.7.1 && latest_is 1.7.1 && invalidated latest early && grep -q "^early -> 1.7.1$" "$W/log"'
+early_run 1.7.1-rc.11 1.7.1 true false
+check "a trial version of a finished one leaves early and says so" '[ $rc -eq 0 ] && early_is 1.7.1 && latest_left && invalidated && grep -q "^not moving /dl/demo/early: 1.7.1 is newer$" "$W/log"'
+early_run 1.7.2 1.8.0-rc.1 true true
+check "a finished version below a newer trial one moves latest and leaves early" '[ $rc -eq 0 ] && early_is 1.8.0-rc.1 && latest_is 1.7.2 && invalidated latest && grep -q "^not moving /dl/demo/early: 1.8.0-rc.1 is newer$" "$W/log"'
+early_run 1.7.1-rc.2 none true false
+check "where there is no early, it is created" '[ $rc -eq 0 ] && early_is 1.7.1-rc.2 && latest_left && invalidated early && grep -q "^early -> 1.7.1-rc.2$" "$W/log"'
+check "a created early has the content-type and cache-control of latest" 'grep "^aws s3 cp [^ ]* s3://bkt/dl/demo/early " "$W/calls" | grep -q -- "--no-overwrite --content-type text/plain --cache-control public,max-age=60,must-revalidate$"'
+early_again 1.7.1-rc.3 true false
+check "the next release reads the early the last one wrote" '[ $rc -eq 0 ] && early_is 1.7.1-rc.3 && invalidated early'
+early_again 1.7.1-rc.3 true false
+check "a re-run of the same version passes and leaves early on it" '[ $rc -eq 0 ] && early_is 1.7.1-rc.3 && grep -q "^early -> 1.7.1-rc.3$" "$W/log"'
+early_run 1.7.0 1.6.0 false false
+check "a rebuild (CREATED=false) moves neither" '[ $rc -eq 0 ] && early_is 1.6.0 && ! grep -q "dl/demo/early" "$W/calls" && latest_left && invalidated && grep -q "^not moving /dl/demo/early (asset rebuild)$" "$W/log"'
+early_run 1.7.2 1.7.0 true true FAKE_TAGS="v1.7.2 v1.8.0"
+check "a finished version that does not move latest still moves early" '[ $rc -eq 0 ] && early_is 1.7.2 && latest_left && invalidated early && grep -q "^not moving /dl/demo/latest: v1.8.0 is higher$" "$W/log"'
+early_run 1.7.1-rc.2 1.7.1-rc.1 true false FAKE_TAGS="v1.7.1-rc.2 v1.7.1-rc.9"
+check "the tag of a trial version whose release failed does not hold early back" '[ $rc -eq 0 ] && early_is 1.7.1-rc.2'
+early_run 1.7.1-rc.2 1.7.0 true false FAKE_EARLY_NOREAD=1
+check "an early that cannot be read fails the step and is not overwritten" '[ $rc -ne 0 ] && early_is 1.7.0 && invalidated && grep -q "^::error::go-release: could not read s3://bkt/dl/demo/early back" "$W/log"'
+for bad in "<html>" "" "1.7" "1.7.0-beta.1" "v1.7.0" $'1.7.0\n1.7.1'; do
+  early_run 1.7.1-rc.2 "$bad" true false
+  check "an early that holds no version ($(printf '%q' "$bad")) fails the step and is not overwritten" '[ $rc -ne 0 ] && early_is "$bad" && invalidated && grep -q "^::error::go-release: /dl/demo/early holds no version" "$W/log"'
+done
+early_run 1.7.1-beta.1 1.7.0 true false
+check "a VERSION with another suffix still releases, leaves early and says so" '[ $rc -eq 0 ] && early_is 1.7.0 && ! grep -q "dl/demo/early" "$W/calls" && invalidated && grep -q "^not moving /dl/demo/early: 1.7.1-beta.1 is not X.Y.Z or X.Y.Z-rc.N$" "$W/log"'
+check "action.yml: CREATED is true only for a created release, and PROMOTE is as it was" 'grep -qF "CREATED: \${{ inputs.create == '"'"'true'"'"' }}" "$A/action.yml" && grep -qF "PROMOTE: \${{ inputs.create == '"'"'true'"'"' && inputs.prerelease != '"'"'true'"'"' }}" "$A/action.yml"'
 rm -rf "$W/s3"
 
 echo "== overlapping setup TAR extra"

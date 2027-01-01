@@ -5,7 +5,8 @@ description: >-
   <tool>.tools/dl/<tool>/<version>/<tool>_setup.tar.gz with its .sha256, a
   receipt and its signature (the family KMS key), write-once, and
   /dl/<tool>/latest moves only for a created, non-prerelease release that no
-  release tag on origin outranks. It builds, signs and notarizes nothing and
+  release tag on origin outranks; /dl/<tool>/early moves for any created
+  release newer than what it holds. It builds, signs and notarizes nothing and
   makes no GitHub release. It runs go-release's own publish-dl.sh (and so its
   receipts and write-once checks) unchanged. Runs in the caller's job, so the
   job's `release` environment and OIDC identity are the caller's own. Feed it
@@ -28,10 +29,10 @@ inputs:
     description: "Bare semver (1.2.3, 1.2.3-rc.1)."
     required: true
   create:
-    description: '"true" for a new release; "false" (a re-publish) never moves latest.'
+    description: '"true" for a new release; "false" (a re-publish) never moves latest or early.'
     required: true
   prerelease:
-    description: '"true" never moves latest.'
+    description: '"true" never moves latest; it still moves early.'
     required: true
   setup-go:
     description: "Install the newest patch of go.mod's Go (set false if the caller already did). The receipt check is built with go."
@@ -48,7 +49,7 @@ inputs:
     description: "Downloads bucket."
     required: true
   dl-distribution-id:
-    description: "CloudFront distribution to invalidate /dl/<tool>/latest on."
+    description: "CloudFront distribution to invalidate /dl/<tool>/latest and /dl/<tool>/early on."
     required: true
   receipt-key-arn:
     description: "KMS key that signs the release receipts (pass vars.RELEASE_RECEIPT_KEY_ARN). The action fails before anything else without it."
@@ -95,6 +96,7 @@ runs:
         VERSION: ${{ inputs.version }}
         TAG: ${{ inputs.tag }}
         PROMOTE: ${{ inputs.create == 'true' && inputs.prerelease != 'true' }}
+        CREATED: ${{ inputs.create == 'true' }}
         DISTRIBUTION_ID: ${{ inputs.dl-distribution-id }}
         RECEIPT_KEY_ARN: ${{ inputs.receipt-key-arn }}
       run: bash "$GITHUB_ACTION_PATH/publish.sh"
