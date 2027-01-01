@@ -112,7 +112,7 @@ runs:
     - name: Fetch Dependabot metadata
       id: meta
       if: ${{ steps.guard.outputs.skip != 'true' }}
-      uses: dependabot/fetch-metadata@21025c705c08248db411dc16f3619e6b5f9ea21a # v2.5.0
+      uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       with:
         github-token: ${{ inputs.github-token }}
 
@@ -130,8 +130,8 @@ runs:
         NEW_VERSION: ${{ steps.meta.outputs.new-version }}
         PACKAGE_ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
         # The PR title, for classifying a docker DIGEST bump: fetch-metadata
-        # leaves update-type AND new-version empty for one (the backticked commit
-        # message defeats its version regex), so the title is the only signal.
+        # finds no old version in one's commit message and leaves update-type
+        # empty, so the title is the only signal.
         # Passed via env, NEVER interpolated into the run body below.
         TITLE: ${{ github.event.pull_request.title }}
         BASE_REF: ${{ github.event.pull_request.base.ref }}

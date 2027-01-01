@@ -39,12 +39,12 @@ REPO_ROOT = ACTION_DIR.parents[0]
 ACTION_YML = ACTION_DIR / "action.yml"
 README = ACTION_DIR / "README.md"
 FIXTURES = ACTION_DIR / "tests" / "fixtures"
-# The pinned dependabot/fetch-metadata action.yml at v2.5.0, vendored so the env
+# The pinned dependabot/fetch-metadata action.yml at v3.1.0, vendored so the env
 # wiring's output names can be checked against the action's own contract.
-FETCH_METADATA_ACTION = FIXTURES / "fetch-metadata-v2.5.0-action.yml"
+FETCH_METADATA_ACTION = FIXTURES / "fetch-metadata-v3.1.0-action.yml"
 
-# The commit of dependabot/fetch-metadata v2.5.0 (matches the reviewed source).
-FETCH_METADATA_PIN = "dependabot/fetch-metadata@21025c705c08248db411dc16f3619e6b5f9ea21a"
+# The commit of dependabot/fetch-metadata v3.1.0 (matches the reviewed source).
+FETCH_METADATA_PIN = "dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98"
 
 # The permissions each action a README caller uses actually needs (I2: every job
 # in each README is checked, not just the auto-merge one).
@@ -455,7 +455,7 @@ def test_policy_step_env_wiring_is_exact():
 
 def test_policy_step_reads_only_real_fetch_metadata_outputs():
     """Every `steps.meta.outputs.<name>` the policy step reads must be a name the
-    pinned fetch-metadata@v2.5.0 actually documents (checked against its vendored
+    pinned fetch-metadata@v3.1.0 actually documents (checked against its vendored
     action.yml). A typo like `update-typ` would make the env empty and slip a
     docker major through as a digest bump — caught here."""
     fm = yaml.safe_load(FETCH_METADATA_ACTION.read_text())
@@ -465,7 +465,7 @@ def test_policy_step_reads_only_real_fetch_metadata_outputs():
     read = re.findall(r"steps\.meta\.outputs\.([a-z-]+)", yaml.safe_dump(policy["env"]))
     assert read, "policy step must read fetch-metadata outputs"
     for name in read:
-        assert name in fm_outputs, f"{name!r} is not a fetch-metadata@v2.5.0 output"
+        assert name in fm_outputs, f"{name!r} is not a fetch-metadata@v3.1.0 output"
 
 
 # The exact expression the merge step's `if:` must carry. Asserting the WHOLE
@@ -648,8 +648,8 @@ def _stub_gh(tmp_path: Path) -> tuple[str, Path]:
     return str(bin_dir), calls
 
 
-# A real Dependabot docker DIGEST bump PR title. fetch-metadata leaves BOTH
-# update-type and new-version empty for one (backticked commit message), so the
+# A real Dependabot docker DIGEST bump PR title. fetch-metadata leaves
+# update-type empty for one and reports the image's tag as new-version, so the
 # title is the only signal. Captured live: bl0rb/OpenVizPilot#27.
 DIGEST_TITLE = "Bump node from `2fe369e` to `0e0ff40`"
 
@@ -742,7 +742,7 @@ def test_gate_merges_a_minor(tmp_path):
 
 def test_gate_merges_a_docker_digest(tmp_path):
     r = _run_gate(
-        tmp_path, update_type="", ecosystem="docker", new_version="", title=DIGEST_TITLE
+        tmp_path, update_type="", ecosystem="docker", new_version="22-alpine", title=DIGEST_TITLE
     )
     assert r["merged"] is True
     assert "--auto" in r["gh_calls"]

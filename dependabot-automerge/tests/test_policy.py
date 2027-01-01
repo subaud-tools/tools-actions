@@ -41,9 +41,9 @@ DEPENDABOT = "dependabot[bot]"
 HUMAN = "octocat"
 
 # Real Dependabot docker DIGEST bump PR titles (ungrouped: one image per PR).
-# fetch-metadata@v2.5.0 leaves BOTH update-type and new-version empty for these
-# (its version regex needs a leading digit, but the version is wrapped in
-# backticks), so the title is the only signal. Captured live from public repos
+# fetch-metadata@v3.1.0 leaves update-type empty for most of these and reports the
+# image's TAG as new-version (`22-alpine`, from the message's
+# dependency-version), so the title is the only signal. Captured live from public repos
 # (see the PR-#17 report for URLs):
 #   Bump node from `2fe369e` to `0e0ff40`   -> bl0rb/OpenVizPilot#27
 #   Bump golang from `cf6fca6` to `8a5910f` -> cantabular/hanoverd#270
@@ -81,7 +81,7 @@ POLICY_TABLE = [
     ("patch merges", DEPENDABOT, "npm", "version-update:semver-patch", "1.2.3", "", True),
     ("minor merges", DEPENDABOT, "uv", "version-update:semver-minor", "1.3.0", "", True),
     ("major waits", DEPENDABOT, "pip", "version-update:semver-major", "2.0.0", "", False),
-    # A real digest bump: empty update-type AND empty new-version; the title
+    # A real digest bump: empty update-type; the title
     # carries the `<hex>` -> `<hex>` shape.
     ("docker digest merges", DEPENDABOT, "docker", "", "", DIGEST_TITLE, True),
     ("docker tag major waits", DEPENDABOT, "docker", "version-update:semver-major", "2.0.0", "", False),
@@ -117,10 +117,11 @@ def test_docker_digest_can_be_disabled():
 
 @pytest.mark.parametrize("title", REAL_DIGEST_TITLES)
 def test_every_real_digest_title_merges(title):
-    """Each real Dependabot docker digest title (empty update-type AND empty
-    new-version) is recognised as a digest bump and merges."""
-    code, reason = _decide(DEPENDABOT, "", "docker", new_version="", title=title)
-    assert code == MERGE, f"{title!r}: got {code} ({reason})"
+    """Each real Dependabot docker digest title (empty update-type) is recognised
+    as a digest bump and merges, whether or not the image's tag is reported."""
+    for tag in ("", "22-alpine"):
+        code, reason = _decide(DEPENDABOT, "", "docker", new_version=tag, title=title)
+        assert code == MERGE, f"{title!r} {tag!r}: got {code} ({reason})"
 
 
 def test_conventional_commit_prefixed_and_pathed_digest_titles_merge():
@@ -138,12 +139,9 @@ def test_conventional_commit_prefixed_and_pathed_digest_titles_merge():
 @pytest.mark.parametrize(
     "new_version,title",
     [
-        # An empty update-type with a NON-empty new-version is not a digest bump
-        # (real digest bumps leave new-version empty) — fail loud.
-        ("1.2.3", DIGEST_TITLE),
-        ("sha256:" + "a" * 64, DIGEST_TITLE),
         # A docker TAG change fetch-metadata can't parse: title has no hex digest.
         ("", "Bump python from `bookworm` to `trixie`"),
+        ("trixie", "Bump python from `bookworm` to `trixie`"),
         ("", "Bump node from 18 to 20"),
         # An unparsed tag-style update with an empty title, or a non-Dependabot
         # shaped title, must not be mistaken for a digest bump.
@@ -154,7 +152,7 @@ def test_conventional_commit_prefixed_and_pathed_digest_titles_merge():
 )
 def test_docker_empty_update_type_without_digest_title_fails_loud(new_version, title):
     """An empty docker update-type that is not a recognisable digest bump (a
-    non-empty new-version, or a title lacking the `<hex>` -> `<hex>` shape) must
+    title lacking the `<hex>` -> `<hex>` shape) must
     fail loudly (MISUSE), never fall through to a silent merge."""
     code, reason = _decide(DEPENDABOT, "", "docker", new_version=new_version, title=title)
     assert code == MISUSE, f"expected MISUSE for {(new_version, title)!r}, got {code}: {reason}"
@@ -266,8 +264,8 @@ def test_script_exit_code_drives_merge(name, actor, eco, utype, nver, title, exp
 
 @pytest.mark.parametrize("title", REAL_DIGEST_TITLES)
 def test_script_every_real_digest_title_merges(title):
-    """End-to-end via the script: each real docker digest title (empty update-type
-    AND empty new-version) merges (exit 0)."""
+    """End-to-end via the script: each real docker digest title (empty update-type)
+    merges (exit 0)."""
     result = _run(
         {
             **DEFAULT_ENV,
