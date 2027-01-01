@@ -3,7 +3,7 @@ description: >-
   Resolves what a Go tool's release run should do: the tag, the bare semver,
   the short commit and UTC date to stamp, and whether to create a release, mark
   it a pre-release, or skip. Two release models: `version-file` (a VERSION file
-  on the release branch; workflow_dispatch cuts a v<VERSION>-rc.<run>
+  on the release branch; workflow_dispatch cuts a v<next>-rc.<run>
   pre-release, or rebuilds an existing tag's assets) and `prefixed-tag`
   (a pushed <tool>/v<semver> tag, one tool per tag, as in a monorepo). The
   calling job must run actions/checkout first (prefixed-tag needs the tree to
@@ -19,6 +19,10 @@ inputs:
     default: VERSION
   dispatch-tag:
     description: "On workflow_dispatch: an existing tag to rebuild; empty cuts an rc pre-release."
+    required: false
+    default: ""
+  next:
+    description: "On workflow_dispatch without a tag: the version the pre-release leads to, a plain X.Y.Z newer than VERSION. Needed once VERSION is released; empty uses VERSION."
     required: false
     default: ""
   github-token:
@@ -61,5 +65,6 @@ runs:
         MODE: ${{ inputs.mode }}
         VERSION_FILE: ${{ inputs.version-file }}
         DISPATCH_TAG: ${{ inputs.dispatch-tag }}
+        NEXT: ${{ inputs.next }}
         EVENT: ${{ github.event_name }}
       run: bash "$GITHUB_ACTION_PATH/resolve.sh"

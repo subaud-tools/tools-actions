@@ -4,21 +4,40 @@
 #
 # MODE=version-file (kempt, muster, galley, hail): the VERSION file is the knob.
 #   push:               tag v<VERSION>; skip if that tag is already on origin.
-#   workflow_dispatch:  DISPATCH_TAG empty -> pre-release v<VERSION>-rc.<run>
-#                       (the dev channel: never "latest", never collides with
-#                       the v<VERSION> main publishes later);
+#   workflow_dispatch:  DISPATCH_TAG empty -> pre-release v<NEXT>-rc.<run>, or
+#                       v<VERSION>-rc.<run> with no NEXT (never "latest",
+#                       never collides with the version published later).
+#                       NEXT must be newer than VERSION; with no NEXT, VERSION
+#                       must not be released: an rc sorts before its version;
 #                       DISPATCH_TAG set   -> rebuild that existing release's
 #                       assets (create=false).
 # MODE=prefixed-tag (tackle): the pushed tag is <tool>/v<semver>; the tool must
 #   exist at cmd/<tool>. A version with a '-' is a pre-release.
 #
-# Env: MODE, EVENT, DISPATCH_TAG, VERSION_FILE (default VERSION),
+# Env: MODE, EVENT, DISPATCH_TAG, NEXT, VERSION_FILE (default VERSION),
 #      GITHUB_REF, GITHUB_RUN_NUMBER, GITHUB_OUTPUT. Needs an `origin` remote
 #      the job can read (actions/checkout sets it up).
 set -euo pipefail
 
 emit() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 die() { echo "::error::release-version: $*" >&2; exit 1; }
+
+# released <tag>: whether the tag is on origin; anything but a clear answer
+# fails. go-release creates it either way (gh release create, or a pushed tag
+# when github-release is false).
+released() {
+  local rc=0 out
+  out="$(git ls-remote --exit-code --tags origin "refs/tags/$1" 2>&1)" || rc=$?
+  case "$rc" in 0) return 0;; 2) return 1;; *) die "cannot tell whether $1 exists: $out";; esac
+}
+
+plain='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+# newer <a> <b>: whether plain version a is newer than plain version b.
+newer() {
+  local a b c x y z
+  IFS=. read -r a b c <<< "$1"; IFS=. read -r x y z <<< "$2"
+  (( a > x || (a == x && (b > y || (b == y && c > z))) ))
+}
 
 commit="$(git rev-parse --short HEAD)"
 date="$(date -u +%Y-%m-%d)"
@@ -34,20 +53,24 @@ case "${MODE:-}" in
       if [ -n "${DISPATCH_TAG:-}" ]; then
         tag="$DISPATCH_TAG"; create=false; prerelease=false; skip=false
       else
-        tag="v${base}-rc.${GITHUB_RUN_NUMBER:?}"; create=true; prerelease=true; skip=false
+        next="${NEXT:-}"
+        if [ -n "$next" ]; then
+          [[ "$next" =~ $plain ]] || die "next '$next' is not a plain X.Y.Z"
+          [[ "$base" =~ $plain ]] || die "$vf '$base' is not a plain X.Y.Z, so next cannot be compared with it"
+          newer "$next" "$base" || die "next $next is not newer than $base, the version in $vf"
+          if released "v$next"; then die "next $next is already released: give a newer one"; fi
+        elif released "v$base"; then
+          die "$base is already released, and a pre-release of it would be older: give next, the version this one leads to"
+        fi
+        tag="v${next:-$base}-rc.${GITHUB_RUN_NUMBER:?}"; create=true; prerelease=true; skip=false
       fi
     else
       tag="v$base"; prerelease=false
-      # Released = the tag is on origin. go-release creates it either way
-      # (gh release create, or a pushed tag when github-release is false).
-      rc=0; out="$(git ls-remote --exit-code --tags origin "refs/tags/$tag" 2>&1)" || rc=$?
-      if [ "$rc" -eq 0 ]; then
+      if released "$tag"; then
         echo "$tag is already released — nothing to do."
         create=false; skip=true
-      elif [ "$rc" -eq 2 ]; then
-        create=true; skip=false
       else
-        die "cannot tell whether $tag exists: $out"
+        create=true; skip=false
       fi
     fi
     version="${tag#v}"

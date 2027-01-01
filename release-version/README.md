@@ -7,17 +7,19 @@ date to stamp, and create / prerelease / skip. Feed its outputs to
 | Mode | Trigger | Result |
 |---|---|---|
 | `version-file` | push to the release branch | `v<VERSION>`; **skip** if tag `v<VERSION>` is on `origin` |
-| `version-file` | `workflow_dispatch`, no tag | `v<VERSION>-rc.<run>` **pre-release** (never `latest`) |
-| `version-file` | `workflow_dispatch`, `tag: vX.Y.Z` | rebuild that release's assets (`create=false`) |
+| `version-file` | `workflow_dispatch`, `next: X.Y.Z` | `v<next>-rc.<run>` **pre-release** (never `latest`); **fails** unless `next` is a plain `X.Y.Z` newer than `VERSION` |
+| `version-file` | `workflow_dispatch`, neither | `v<VERSION>-rc.<run>` **pre-release**; **fails** if `v<VERSION>` is on `origin`, since a pre-release of it would be older |
+| `version-file` | `workflow_dispatch`, `tag: vX.Y.Z` | rebuild that release's assets (`create=false`); `next` is ignored |
 | `prefixed-tag` | push of `<tool>/vX.Y.Z` | one tool's release; a `-` in the version = pre-release |
 
 ```yaml
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 - id: rel
-  uses: subaud-tools/tools-actions/release-version@v0.35.0
+  uses: subaud-tools/tools-actions/release-version@v0.36.0
   with:
     mode: version-file
     dispatch-tag: ${{ inputs.tag }}
+    next: ${{ inputs.next }}
 ```
 
 Released means the tag `v<VERSION>` is on `origin` (`git ls-remote`), so a

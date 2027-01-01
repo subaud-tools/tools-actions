@@ -71,11 +71,50 @@ expect "dispatch, no tag" version 1.2.3-rc.42
 expect "dispatch, no tag" create true
 expect "dispatch, no tag" prerelease true
 
+# refused <label> <text>: the run failed saying <text>, and resolved nothing.
+refused() { if [ "$rc" -ne 0 ] && [ -z "$(out tag)" ] && grep -q "$2" "$W/log"; then ok "$1"; else fail "$1 (exit $rc, $(tail -1 "$W/log"))"; fi; }
+
+REMOTE_TAGS="v1.2.3" run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG= NEXT=; rc=$?
+refused "dispatch, VERSION released and no next: fails" "1.2.3 is already released"
+
+NO_ORIGIN=1 run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG= NEXT=; rc=$?
+refused "dispatch, no next, unreachable origin: fails" "cannot tell whether v1.2.3 exists"
+
+for next in 1.2.4 1.3.0 2.0.0 1.10.0; do
+  REMOTE_TAGS="v1.2.3" run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG= NEXT=$next
+  expect "dispatch, next $next" tag "v$next-rc.42"
+  expect "dispatch, next $next" version "$next-rc.42"
+  expect "dispatch, next $next" create true
+  expect "dispatch, next $next" prerelease true
+  expect "dispatch, next $next" skip false
+done
+
+for next in 1.2.3 1.2.2 1.1.9 0.9.9; do
+  run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG= NEXT=$next; rc=$?
+  refused "dispatch, next $next: not newer than VERSION" "$next is not newer than 1.2.3"
+done
+
+REMOTE_TAGS="v1.2.4" run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG= NEXT=1.2.4; rc=$?
+refused "dispatch, next 1.2.4 already released: fails" "1.2.4 is already released"
+
+for next in v1.2.4 1.3 1.2.4-rc.1 1.2.08 "1.2.4 x" latest; do
+  run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG= NEXT="$next"; rc=$?
+  refused "dispatch, next '$next': not a plain version" "is not a plain X.Y.Z"
+done
+
 run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG=v1.1.0
 expect "dispatch, rebuild tag" tag v1.1.0
 expect "dispatch, rebuild tag" version 1.1.0
 expect "dispatch, rebuild tag" create false
 expect "dispatch, rebuild tag" skip false
+
+REMOTE_TAGS="v1.2.3" run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG=v1.2.3 NEXT=1.2.4
+expect "dispatch, a tag and next: the tag is rebuilt" tag v1.2.3
+expect "dispatch, a tag and next: the tag is rebuilt" create false
+
+REMOTE_TAGS="v1.2.3" run MODE=version-file EVENT=push NEXT=1.2.4
+expect "push ignores next" tag v1.2.3
+expect "push ignores next" skip true
 
 NO_ORIGIN=1 run MODE=version-file EVENT=push
 if [ -z "$(out tag)$(out skip)" ] && grep -q "cannot tell whether v1.2.3 exists" "$W/log"; then ok "unreachable origin fails, never re-cuts or skips"; else fail "unreachable origin fails ($(cat "$W/out"))"; fi
