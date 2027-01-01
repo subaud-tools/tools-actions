@@ -5,7 +5,7 @@ Installs Go for a job: the newest stable patch of the minor version `go.mod` nam
 `actions/setup-go` with `go-version-file: go.mod` installs exactly the version in the file when it names a patch, so a repo stays on that patch until someone edits it. A bare `go 1.26` avoids that, but Go refuses it in a module with a dependency that asks for `1.26.0`.
 
 ```yaml
-- uses: subaud-tools/tools-actions/setup-go@v0.39.0
+- uses: subaud-tools/tools-actions/setup-go@v0.40.0
 ```
 
 - **Moving to the next minor** is a change to `go.mod`'s `go` line.

@@ -478,6 +478,19 @@ commitmod
 ( cd "$dt" && bash "$A/darwin-tests.sh" ) > "$W/log" 2>&1; rc=$?
 ( cd "$dt" && BUILD_TAGS=mytag bash "$A/darwin-tests.sh" ) > "$W/log2" 2>&1; rc2=$?
 check "darwin-tests: build-tags reach go test" '[ $rc -eq 0 ] && [ $rc2 -ne 0 ] && grep -q "tagged ran" "$W/log2"'
+newmod; mkdir -p "$dt/plat" "$dt/other"
+printf 'package plat\n' > "$dt/plat/plat_darwin.go"; printf 'package other\n' > "$dt/other/other_darwin.go"
+printf 'package plat\n\nimport "testing"\n\nfunc TestPlat(t *testing.T) {}\n\nfunc TestBad(t *testing.T) { t.Fatal("bad ran") }\n\nfunc TestSlow(t *testing.T) { t.Fatal("slow must not run") }\n' > "$dt/plat/plat_test.go"
+printf 'package other\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n' > "$dt/other/other_test.go"
+commitmod
+( cd "$dt" && DARWIN_RUN='./plat TestPlat' bash "$A/darwin-tests.sh" ) > "$W/log" 2>&1; rc=$?
+check "darwin-tests: darwin-run narrows its package, and the others run whole" '[ $rc -eq 0 ] && grep -q "ok .*dt/plat" "$W/log" && grep -q "ok .*dt/other" "$W/log"'
+( cd "$dt" && DARWIN_RUN=$'./plat TestPlat TestBad\r' bash "$A/darwin-tests.sh" ) > "$W/log" 2>&1; rc=$?
+check "darwin-tests: a failing test darwin-run names stops the release, Windows line end or not" '[ $rc -ne 0 ] && grep -q "bad ran" "$W/log"'
+for bad in './plat TestPlat TestGone' './plat' './nope TestPlat' $'./plat TestPlat\n./plat TestPlat'; do
+  ( cd "$dt" && DARWIN_RUN="$bad" bash "$A/darwin-tests.sh" ) > "$W/log" 2>&1; rc=$?
+  check "darwin-tests: darwin-run \"$bad\" fails and says why" '[ $rc -ne 0 ] && grep -q "::error::darwin-tests: darwin-run" "$W/log"'
+done
 newmod; commitmod
 ( cd "$dt" && bash "$A/darwin-tests.sh" ) > "$W/log" 2>&1; rc=$?
 check "darwin-tests: no darwin files exits 0 and says so" '[ $rc -eq 0 ] && grep -q "no tracked \*_darwin\*.go files" "$W/log"'

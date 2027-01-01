@@ -4,7 +4,7 @@ Releases a `.tools` Go binary: build every target with the version stamped, sign
 
 | Step | What it guarantees |
 |---|---|
-| darwin tests | `go test` on each package holding a tracked `*_darwin*.go` file (`./dir`, not its subpackages; `testdata/` and `vendor/` left out; `build-tags` passed as `-tags`), run before signing, so tests that build only on macOS run on the release's Mac. **A failing test stops the release** before anything is signed or published. No such file: it says so and passes. |
+| darwin tests | `go test` on each package holding a tracked `*_darwin*.go` file (`./dir`, not its subpackages; `testdata/` and `vendor/` left out; `build-tags` passed as `-tags`), run before signing, so tests that build only on macOS run on the release's Mac. **A failing test stops the release** before anything is signed or published. No such file: it says so and passes. `darwin-run` narrows a big package to the tests that need a Mac (`./internal/cli TestA TestB`); a name that isn't there fails. |
 | notices | `dist/<name>_<os>_<arch>/THIRD-PARTY-NOTICES.txt`: every third-party component in the binary, with its version and full license text. **One with no license, or one we may not ship, stops the release** before signing, by name. See [Third-party notices](#third-party-notices). |
 | sign | Developer ID, hardened runtime, secure timestamp. **Missing certificate = the release fails**, never ships unsigned. |
 | build | `dist/<name>_<os>_<arch>/<name>`, `CGO_ENABLED=0 -trimpath -ldflags "-s -w <yours>"` |
@@ -31,10 +31,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ inputs.tag }}" }
       - id: rel
-        uses: subaud-tools/tools-actions/release-version@v0.39.0
+        uses: subaud-tools/tools-actions/release-version@v0.40.0
         with: { mode: version-file, dispatch-tag: "${{ inputs.tag }}", next: "${{ inputs.next }}" }
       - if: steps.rel.outputs.skip != 'true'
-        uses: subaud-tools/tools-actions/go-release@v0.39.0
+        uses: subaud-tools/tools-actions/go-release@v0.40.0
         with:
           binaries: |
             kempt=./cmd/kempt
