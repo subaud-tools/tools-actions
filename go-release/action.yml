@@ -6,7 +6,7 @@ description: >-
   native binary, packages tarballs (each with its third-party notices) with .sha256 files and checksums.txt,
   creates or updates the GitHub release (unless github-release is false), and publishes the tarballs and extra
   assets to the family download contract (<tool>.tools/dl/<tool>/<version>/,
-  write-once, each file with a receipt signed by the family KMS key; moving /dl/<tool>/latest only for a created, non-prerelease release). Runs in the caller's job, so the
+  write-once, each file with a receipt signed by the family KMS key; moving /dl/<tool>/latest only for a created, non-prerelease release, and /dl/<tool>/early for any created one). Runs in the caller's job, so the
   job's `release` environment secrets and OIDC identity are the caller's own.
   Feed it release-version's outputs; skip the step when release-version says
   skip. The calling job must check out the tree and grant contents: write and
@@ -101,7 +101,7 @@ inputs:
     required: false
     default: ""
   dl-distribution-id:
-    description: "CloudFront distribution to invalidate /dl/<tool>/latest on."
+    description: "CloudFront distribution to invalidate /dl/<tool>/latest and /dl/<tool>/early on."
     required: false
     default: ""
   receipt-key-arn:
@@ -223,6 +223,7 @@ runs:
         VERSION: ${{ inputs.version }}
         TAG: ${{ inputs.tag }}
         PROMOTE: ${{ inputs.create == 'true' && inputs.prerelease != 'true' }}
+        CREATED: ${{ inputs.create == 'true' }}
         DISTRIBUTION_ID: ${{ inputs.dl-distribution-id }}
         EXTRA_ASSETS: ${{ inputs.extra-assets }}
         RECEIPT_KEY_ARN: ${{ inputs.receipt-key-arn }}

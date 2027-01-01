@@ -130,6 +130,16 @@ tag other/v9.0.0
 run 1.2.0 demo/v1.2.0 true
 check "another tool's tags do not hold latest back" '[ $rc -eq 0 ] && [ "$(cat "$W/latest-body")" = 1.2.0 ]'
 
+echo "== early"
+# early is go-release's own; these show it reaches a release with no program.
+printf 1.2.0 > "$dir/early"
+run 1.3.0-rc.1 demo/v1.3.0-rc.1 false CREATED=true
+check "a pre-release moves early and leaves latest" '[ $rc -eq 0 ] && [ "$(cat "$dir/early")" = 1.3.0-rc.1 ] && ! grep -q "dl/demo/latest" "$W/calls" && [ "$(grep create-invalidation "$W/calls")" = "aws cloudfront create-invalidation --distribution-id EDIST --paths /dl/demo/early" ]'
+run 1.2.1 demo/v1.2.1 true CREATED=true
+check "a finished version below it moves latest and leaves early" '[ $rc -eq 0 ] && [ "$(cat "$W/latest-body")" = 1.2.1 ] && [ "$(cat "$dir/early")" = 1.3.0-rc.1 ] && grep -q "^not moving /dl/demo/early: 1.3.0-rc.1 is newer$" "$W/log"'
+run 1.3.0 demo/v1.3.0 false CREATED=false
+check "a re-publish leaves early" '[ $rc -eq 0 ] && [ "$(cat "$dir/early")" = 1.3.0-rc.1 ] && ! grep -q "dl/demo/early" "$W/calls"'
+
 echo "== refusals"
 rm -rf "$W/s3"
 run 1.3.0 demo/v1.3.0 true BUNDLE=build/missing.tar.gz
@@ -152,6 +162,7 @@ y="$A/action.yml"
 check "it runs go-release's own scripts by path, and keeps no copy of them" 'grep -q "\$GITHUB_ACTION_PATH/../go-release/require-receipt-key.sh" "$y" && grep -q "\$here/../go-release/publish-dl.sh" "$A/publish.sh" && [ -z "$(cd "$A" && ls publish-dl.sh sign-receipts.sh dl-put.sh require-receipt-key.sh 2>/dev/null)" ]'
 check "the receipt-key check is the first step" '[ "$(grep -n "run:" "$y" | head -1 | cut -d: -f1)" -eq "$(grep -n "require-receipt-key.sh" "$y" | cut -d: -f1)" ]'
 check "latest moves only for a created, non-prerelease release, as in go-release" 'grep -q "PROMOTE: \${{ inputs.create == '"'"'true'"'"' && inputs.prerelease != '"'"'true'"'"' }}" "$y"'
+check "early moves only for a created release, as in go-release" 'grep -qF "CREATED: \${{ inputs.create == '"'"'true'"'"' }}" "$y"'
 check "the downloads role is assumed with the dl-role-arn input" 'grep -A3 "aws-actions/configure-aws-credentials@" "$y" | grep -q "role-to-assume: \${{ inputs.dl-role-arn }}"'
 check "every input reaches the publish step" '( for e in "BUNDLE: \${{ inputs.bundle }}" "DL_TOOL: \${{ inputs.tool }}" "BUCKET: \${{ inputs.dl-bucket }}" "VERSION: \${{ inputs.version }}" "TAG: \${{ inputs.tag }}" "DISTRIBUTION_ID: \${{ inputs.dl-distribution-id }}" "RECEIPT_KEY_ARN: \${{ inputs.receipt-key-arn }}"; do grep -qF "$e" "$y" || exit 1; done )'
 

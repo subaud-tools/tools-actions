@@ -12,7 +12,7 @@ Releases a `.tools` Go binary: build every target with the version stamped, sign
 | notarize | one submission for every darwin binary; anything but `Accepted` fails |
 | package | `<name>_<os>_<arch>.tar.gz` (the binary and its `THIRD-PARTY-NOTICES.txt`), `.tar.gz.sha256` (two-space shasum, bare asset name), `checksums.txt` (+ `extra-assets`) |
 | GitHub release | created when `create`, `--prerelease` for an rc; assets uploaded with `--clobber`. Skipped when `github-release: "false"` (default `"true"`), which instead pushes the annotated tag `v<VERSION>` at the commit when `create` |
-| `/dl` | `/dl/<tool>/<version>/…` immutable and write-once: the tarballs, and each `extra-assets` file with its own `.sha256`, each file with a signed receipt (`.receipt`, `.receipt.sig`; see [Receipts](#receipts)); then, last, `/dl/<tool>/latest` (bare semver, 60 s) and a CloudFront invalidation **only** for a created, non-prerelease release, and only when no release tag on origin (`<prefix>X.Y.Z`, `-rc` tags not counted) is higher than its version: `latest` only moves up, compared with the tags, so an older release published late leaves it alone and says `not moving /dl/<tool>/latest: <prefix>X.Y.Z is higher` (the checkout needs origin and its credentials, as for `github-release: false`) |
+| `/dl` | `/dl/<tool>/<version>/…` immutable and write-once: the tarballs, and each `extra-assets` file with its own `.sha256`, each file with a signed receipt (`.receipt`, `.receipt.sig`; see [Receipts](#receipts)); then `/dl/<tool>/latest` (bare semver, 60 s) and a CloudFront invalidation **only** for a created, non-prerelease release, and only when no release tag on origin (`<prefix>X.Y.Z`, `-rc` tags not counted) is higher than its version: `latest` only moves up, compared with the tags, so an older release published late leaves it alone and says `not moving /dl/<tool>/latest: <prefix>X.Y.Z is higher` (the checkout needs origin and its credentials, as for `github-release: false`); then, for every created release, `/dl/<tool>/early` (see [latest and early](#latest-and-early)) |
 | cleanup | keychain, certificate and API key destroyed with `if: always()` |
 
 ```yaml
@@ -31,10 +31,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ inputs.tag }}" }
       - id: rel
-        uses: subaud-tools/tools-actions/release-version@v0.36.0
+        uses: subaud-tools/tools-actions/release-version@v0.37.0
         with: { mode: version-file, dispatch-tag: "${{ inputs.tag }}", next: "${{ inputs.next }}" }
       - if: steps.rel.outputs.skip != 'true'
-        uses: subaud-tools/tools-actions/go-release@v0.36.0
+        uses: subaud-tools/tools-actions/go-release@v0.37.0
         with:
           binaries: |
             kempt=./cmd/kempt
@@ -66,6 +66,19 @@ jobs:
 
 A step that must run before the build (galley's wasm client) goes before `go-release`; files the release should carry beyond the tarballs (muster's Lambda zip) are written into `dist/` first and listed in `extra-assets`, which attaches them to the GitHub release and publishes them beside the tarballs on `/dl/<tool>/<version>/`. An extra asset that also matches the tarball glob is selected once by its exact path for checksums, GitHub uploads and download-page copies.
 
+## latest and early
+
+Two files beside the versions each name one, as plain text, cached for 60 seconds:
+
+| File | Holds | Moves for | Compared with |
+|---|---|---|---|
+| `/dl/<tool>/latest` | the newest finished version, `X.Y.Z` | a created, non-prerelease release | the release tags on origin |
+| `/dl/<tool>/early` | the newest version of either sort, `X.Y.Z` or `X.Y.Z-rc.N` | every created release, trial or finished | the published `early` |
+
+Both only move up, and a rebuild of an existing tag (`create: "false"`) moves neither. For `early`, a finished version is newer than its own trial versions, and rc numbers compare as numbers (`-rc.10` is newer than `-rc.9`). It is compared with the published file because a trial version whose release failed leaves a tag.
+
+The log says which way it went: `early -> 1.7.1-rc.2`, or `not moving /dl/<tool>/early: 1.8.0-rc.1 is newer`. Where there is no `early` yet, the release creates it. One that can't be read, or holds no version, fails the step and is left as it is. A version with any other suffix (`1.7.1-beta.1`) is released as before and leaves `early` alone.
+
 ## Receipts
 
 Every file the action publishes under `/dl/<tool>/<version>/` (each tarball and each extra asset, not the `.sha256` files) gets two more files beside it:
@@ -80,7 +93,7 @@ Every file the action publishes under `/dl/<tool>/<version>/` (each tarball and 
 
 The signature is made by the family's KMS key, named by the input `receipt-key-arn` (the org variable `RELEASE_RECEIPT_KEY_ARN`), with `aws kms sign --message-type RAW --signing-algorithm ED25519_SHA_512`. That is plain Ed25519, so Go's `ed25519.Verify` accepts it with the key's public half; the prehash algorithm is never used. The job's role needs `kms:Sign` and `kms:GetPublicKey` on the key.
 
-Before a receipt is uploaded, the job checks its signature with something other than the signer: it fetches the public key with `aws kms get-public-key` and verifies with Go's `crypto/ed25519` (`verify-receipt/main.go`, built with the job's Go). A release fails if signing or that check fails, and `latest` is written only after every receipt is published, so `latest` never names a version without receipts.
+Before a receipt is uploaded, the job checks its signature with something other than the signer: it fetches the public key with `aws kms get-public-key` and verifies with Go's `crypto/ed25519` (`verify-receipt/main.go`, built with the job's Go). A release fails if signing or that check fails, and `latest` and `early` are written only after every receipt is published, so neither ever names a version without receipts.
 
 `receipt-key-arn` is required whenever `dl-tool` is set. Without it the action fails in its first step, before anything is built. A tool that does not publish to `/dl` (no `dl-tool`) needs nothing and is unchanged.
 
@@ -120,7 +133,7 @@ Files under `/dl/<tool>/<version>/` are created with `aws s3 cp --no-overwrite` 
 - the same bytes: it is left as it is and the run goes on. This is a re-run after a partial upload.
 - different bytes: the release fails with `<tool> <version> is already published with different files (<file>); cut a new version`. Every `.sha256` goes before the first file, so a build that differs from the published one fails before any of its files is sent.
 
-Receipts follow the same rule: a published receipt must equal the one this run wrote, and its published signature must verify. The role needs `s3:GetObject` on the bucket's `dl/*` for the comparison. Only `/dl/<tool>/latest` is ever overwritten.
+Receipts follow the same rule: a published receipt must equal the one this run wrote, and its published signature must verify. The role needs `s3:GetObject` on the bucket's `dl/*` for the comparison. Only `/dl/<tool>/latest` and `/dl/<tool>/early` are ever overwritten.
 
 What a rebuild of an existing tag (the workflow's `tag` input) means now: the GitHub release's assets may be replaced (`--clobber`), but the `/dl` files of a published version never are. A rebuild whose files come out byte-identical passes; one whose files differ, which signing and notarizing a macOS binary again normally causes, fails at the `/dl` step with the line above, after the GitHub release's assets were replaced. Use a rebuild to finish a version whose `/dl` publish never completed; to change what a version serves, cut a new version.
 
