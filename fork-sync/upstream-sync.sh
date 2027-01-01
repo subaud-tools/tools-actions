@@ -100,6 +100,7 @@ on_error() {
   trap - ERR
   git rebase --abort >/dev/null 2>&1 || true
   local published_note="Nothing was published."
+  [ "$PHASE" = publish ] && published_note="See on npm whether \`${PKG_NAME}@${new_ver}\` is out."
   [ "$PHASE" = push ] && published_note="\`${PKG_NAME}@${new_ver}\` is already on npm, but the branch or its tag was not pushed."
   open_issue "upstream-sync failed: ${PKG_NAME}" \
     "The upstream-sync run failed in phase \`${PHASE}\` (line ${line}, exit ${rc}). ${published_note}" \

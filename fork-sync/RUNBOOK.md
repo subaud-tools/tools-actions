@@ -68,8 +68,8 @@ muda check fork-sync \
    - `rebase` → a genuine conflict with our source patches → **catch-up rebase** (below).
    - `test` → upstream changed something our patch depends on; reproduce with
      the fork's `test_cmd` locally after rebasing (below).
-   - `push-check` → GitHub refused the push, so nothing was published; upstream
-     changed a workflow file, which the run's token may not push → **catch-up
+   - `push-check` → GitHub refused the push, so nothing was published; usually
+     upstream changed a workflow file, which the run's token may not push → **catch-up
      rebase** (below), pushed by hand.
    - `publish` → almost always npm config → **npm errors** (below).
 2. Read the run log without the noise:
