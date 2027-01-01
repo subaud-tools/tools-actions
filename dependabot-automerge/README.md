@@ -147,7 +147,7 @@ guaranteed:
 
 Group the SemVer ecosystems by `minor`/`patch` so one PR carries the safe bumps;
 leave **docker ungrouped** (one PR per image) so a digest bump reports
-single-dependency metadata with an empty `update-type` and empty `new-version`,
+single-dependency metadata with an empty `update-type`
 and a per-image PR title (`` Bump <image> from `<hex>` to `<hex>` ``) — which is
 exactly what the digest rule keys on. Grouping docker would make fetch-metadata
 report the group as a semver-major and defeat digest auto-merge:
