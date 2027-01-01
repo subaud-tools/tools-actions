@@ -32,6 +32,7 @@ updates:
       - "/go-ci"
       - "/go-release"
       - "/images"
+      - "/setup-go"
       - "/setup-release"
     schedule:
       interval: weekly

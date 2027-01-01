@@ -1,0 +1,44 @@
+name: Set up Go
+description: >-
+  Installs the newest stable patch of the Go minor go.mod names (go 1.26.4
+  installs 1.26.12 once that is out), with actions/setup-go and its cache, so
+  tests and releases never fall behind on Go's fixes. A toolchain line in
+  go.mod holds one exact version. Fails when Go's version list can't be read.
+  The calling job must check out the tree.
+
+inputs:
+  go-version-file:
+    description: "The go.mod to read."
+    required: false
+    default: go.mod
+  cache:
+    description: "Passed to actions/setup-go: restore and save Go's module and build caches."
+    required: false
+    default: "true"
+
+outputs:
+  go-version:
+    description: "The version installed, like 1.26.12."
+    value: ${{ steps.newest.outputs.version }}
+  cache-hit:
+    description: "actions/setup-go's cache-hit."
+    value: ${{ steps.go.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Find the newest Go for go.mod
+      id: newest
+      shell: bash
+      env:
+        GO_MOD: ${{ inputs.go-version-file }}
+      run: |
+        set -euo pipefail
+        v="$(bash "$GITHUB_ACTION_PATH/newest.sh" "$GO_MOD")"
+        echo "version=$v" >> "$GITHUB_OUTPUT"
+        echo "Go $v ($GO_MOD says $(awk '$1=="go"{print $2; exit}' "$GO_MOD"))"
+    - id: go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ steps.newest.outputs.version }}
+        cache: ${{ inputs.cache }}

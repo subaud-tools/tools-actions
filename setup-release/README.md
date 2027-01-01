@@ -26,8 +26,8 @@ The `/dl` step is go-release's `publish-dl.sh`, run as it is: the receipts, the 
 | `dl-bucket` | yes | | Downloads bucket |
 | `dl-distribution-id` | yes | | CloudFront distribution to invalidate `/dl/<tool>/latest` on |
 | `receipt-key-arn` | yes | | KMS key that signs the receipts: `${{ vars.RELEASE_RECEIPT_KEY_ARN }}` |
-| `setup-go` | no | `"true"` | Run `actions/setup-go` (the receipt check is built with Go); `"false"` if your job already did |
-| `go-version-file` | no | `go.mod` | Passed to `actions/setup-go` |
+| `setup-go` | no | `"true"` | Install Go (the receipt check is built with it); `"false"` if your job already did |
+| `go-version-file` | no | `go.mod` | The go.mod whose Go to install ([`setup-go`](../setup-go/README.md)) |
 | `aws-region` | no | `us-east-1` | Region for the downloads role |
 
 The role needs what go-release's does for `/dl`: write and read `dl/*` in the bucket, `kms:Sign` and `kms:GetPublicKey` on the receipt key, and the invalidation.

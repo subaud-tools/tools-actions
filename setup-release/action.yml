@@ -34,11 +34,11 @@ inputs:
     description: '"true" never moves latest.'
     required: true
   setup-go:
-    description: "Run actions/setup-go with go-version-file (set false if the caller already did). The receipt check is built with go."
+    description: "Install the newest patch of go.mod's Go (set false if the caller already did). The receipt check is built with go."
     required: false
     default: "true"
   go-version-file:
-    description: "Passed to actions/setup-go."
+    description: "The go.mod whose Go to install (setup-go/README.md)."
     required: false
     default: go.mod
   dl-role-arn:
@@ -67,10 +67,20 @@ runs:
         DL_TOOL: ${{ inputs.tool }}
         RECEIPT_KEY_ARN: ${{ inputs.receipt-key-arn }}
       run: bash "$GITHUB_ACTION_PATH/../go-release/require-receipt-key.sh"
+    - name: Find the newest Go for go.mod
+      if: inputs.setup-go == 'true'
+      id: newest-go
+      shell: bash
+      env:
+        GO_MOD: ${{ inputs.go-version-file }}
+      run: |
+        set -euo pipefail
+        v="$(bash "$GITHUB_ACTION_PATH/../setup-go/newest.sh" "$GO_MOD")"
+        echo "version=$v" >> "$GITHUB_OUTPUT"
     - if: inputs.setup-go == 'true'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version-file: ${{ inputs.go-version-file }}
+        go-version: ${{ steps.newest-go.outputs.version }}
     - name: Configure AWS credentials (downloads)
       uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
       with:

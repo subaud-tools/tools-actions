@@ -12,8 +12,8 @@
 #    into .../go-release/ (kept; later runs work offline).
 # 3. Use golangci-lint from PATH if it is the locked version, else install the
 #    locked version into the cache (checksum-verified) and use that.
-# 4. Run Go at the version CI's actions/setup-go installs from go.mod (see
-#    below), not whatever Go is on PATH.
+# 4. Run Go at the version CI installs for go.mod (setup-go/newest.sh, fetched
+#    like the rest), not whatever Go is on PATH.
 # 5. Run the gate with the same settings CI uses.
 #
 # Env: TOOLS_ACTIONS_BASE (default https://raw.githubusercontent.com/subaud-tools/tools-actions),
@@ -47,6 +47,7 @@ fetch go-ci ci.sh golangci.yml golangci-lint.lock
 fetch skill-check run.sh check.mjs package.json package-lock.json
 fetch go-release notices.sh
 fetch go-release/notices main.go
+fetch setup-go newest.sh
 
 want="$(awk '$1=="version"{print $2}' "$dir/golangci-lint.lock")"
 have=""; command -v golangci-lint >/dev/null 2>&1 && have="$(golangci-lint --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
@@ -74,33 +75,14 @@ if [ -z "${GOLANGCI_LINT_CACHE:-}" ]; then
   export GOLANGCI_LINT_CACHE="$cache/golangci-lint-cache/$key"
 fi
 
-# Go: the version CI's actions/setup-go installs from go-version-file: go.mod.
-# Its rule: the toolchain directive if present, else the go directive, used as
-# is when it names a patch and resolved to that minor's newest stable patch when
-# it does not. GOTOOLCHAIN makes the go command on PATH fetch and run exactly
-# that version (once; Go caches it). A GOTOOLCHAIN you set is kept.
+# Go: the version CI installs, found by the same script (setup-go/newest.sh):
+# the newest patch of go.mod's minor, or its toolchain line as written.
+# GOTOOLCHAIN makes the go command on PATH fetch and run exactly that version
+# (once; Go caches it). A GOTOOLCHAIN you set is kept. Offline, the last
+# version found is used.
 [ -f go.mod ] || die "no go.mod here: run from the module root"
 if [ -z "${GOTOOLCHAIN:-}" ]; then
-  gov="$(awk '$1=="toolchain"{sub(/^go/,"",$2); print $2; exit}' go.mod)"
-  [ -n "$gov" ] || gov="$(awk '$1=="go"{print $2; exit}' go.mod)"
-  [ -n "$gov" ] || die "go.mod has no go directive"
-  case "$gov" in
-    *.*.*) ;;
-    *)
-      # A bare minor: newest stable patch from go.dev, cached so later runs work
-      # offline (a fetch failure falls back to the cached answer).
-      rdir="$cache/go"; rfile="$rdir/$gov"
-      json="$(curl -fsSL "${GO_DL_JSON:-https://go.dev/dl/?mode=json&include=all}" 2>/dev/null || true)"
-      patch="$(printf '%s' "$json" | grep -oE "\"go${gov//./\\.}\.[0-9]+\"" | tr -d '"' | sed 's/^go//' | sort -t. -k3,3n | tail -1 || true)"
-      if [ -n "$patch" ]; then
-        mkdir -p "$rdir" && printf '%s\n' "$patch" > "$rfile"
-      elif [ -f "$rfile" ]; then
-        patch="$(cat "$rfile")"
-      else
-        die "cannot resolve go $gov to a patch release (go.dev unreachable, nothing cached)"
-      fi
-      gov="$patch" ;;
-  esac
+  gov="$(GO_NEWEST_CACHE="$cache/go" bash "$cache/$ver/setup-go/newest.sh" go.mod)" || die "can't tell which Go go.mod asks for (above)"
   export GOTOOLCHAIN="go$gov"
 fi
 

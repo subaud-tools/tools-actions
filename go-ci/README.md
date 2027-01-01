@@ -27,13 +27,13 @@ With `build-only: "true"` the step runs `go vet`, compiles and links every test 
 
 `go-ci/local.sh` runs this gate on your machine at exactly the version your
 `ci.yml` pins (it reads the `go-ci@vX.Y.Z` pin, fetches that version's gate,
-family config, `golangci-lint.lock`, `skill-check` and notices check into `~/.cache/tools-actions/`, and
-installs the locked golangci-lint if yours differs). It also runs the Go that
-CI's `actions/setup-go` installs from `go.mod`, not the Go on your PATH: the
-`toolchain` directive if present, else the `go` directive, used as is when it
-names a patch and resolved to that minor's newest stable patch (from go.dev,
-cached for offline runs) when it does not. It sets `GOTOOLCHAIN` to that
-version, so Go fetches it once; a `GOTOOLCHAIN` you set yourself is kept. Every repo's justfile
+family config, `golangci-lint.lock`, `skill-check`, notices check and Go picker into
+`~/.cache/tools-actions/`, and installs the locked golangci-lint if yours
+differs). It also runs the Go that CI installs, not the Go on your PATH: the
+newest patch of the minor `go.mod` names ([`setup-go`](../setup-go/README.md)).
+Offline, it uses the last version it found and says so. It sets `GOTOOLCHAIN`
+to that version, so Go fetches it once; a `GOTOOLCHAIN` you set yourself is
+kept. Every repo's justfile
 calls it through one standard recipe, so `just verify` and CI cannot disagree:
 
 ```just

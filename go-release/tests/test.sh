@@ -187,6 +187,7 @@ echo "== build"
 check "build succeeds" '[ $? -eq 0 ] || true; [ -f "$mod/dist/demo_linux_amd64/demo" ]'
 n=0; for b in demo demo-deploy; do for t in darwin_arm64 darwin_amd64 linux_amd64 linux_arm64; do [ -x "$mod/dist/${b}_${t}/$b" ] && n=$((n+1)); done; done
 check "all 8 binaries built (2 bins x 4 targets)" '[ $n -eq 8 ]'
+check "the log names the Go each binary was built with" '[ "$(grep -c "^built dist/.* with $(go env GOVERSION)$" "$W/log")" -eq 8 ]'
 check "only darwin binaries are signed (4 codesign calls)" '[ "$(grep -c "^codesign" "$W/calls")" -eq 4 ] && ! grep "^codesign" "$W/calls" | grep -q linux'
 check "codesign uses hardened runtime + timestamp" 'grep "^codesign" "$W/calls" | head -1 | grep -q -- "--options runtime --timestamp"'
 
