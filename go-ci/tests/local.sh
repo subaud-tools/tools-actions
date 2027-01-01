@@ -56,11 +56,15 @@ run() { ( cd "$repo" && env -u GOTOOLCHAIN PATH="$W/bin:$PATH" TOOLS_ACTIONS_BAS
 echo "== runs the pinned version"
 run; rc=$?
 check "runs the gate at the ci.yml pin" '[ $rc -eq 0 ] && grep -q "gate v9.9.9 ran in $repo" "$W/log"'
+check "without the race check: CI runs that on every pull request" 'grep -q "RACE=false " "$W/log"'
 check "passes the fetched family config" 'grep -q "FAMILY_CONFIG=$W/cache/tools-actions/v9.9.9/go-ci/golangci.yml" "$W/log"'
 check "caches the fetched files" '[ -f "$W/cache/tools-actions/v9.9.9/go-ci/ci.sh" ]'
 check "fetches that version's skill-check beside go-ci" '( for f in run.sh check.mjs package.json package-lock.json; do grep -qx "served $f" "$W/cache/tools-actions/v9.9.9/skill-check/$f" || exit 1; done ) && [ -f "$W/cache/tools-actions/v9.9.9/skill-check/.complete" ]'
 check "the gate runs that skill-check, its npm install cached under the version" 'grep -q "skill-check dir=$W/cache/tools-actions/v9.9.9/skill-check cache=$W/cache/tools-actions/v9.9.9/skill-check/npm" "$W/log"'
 check "fetches that version's notices check, and the gate runs it" 'c="$W/cache/tools-actions"; grep -qx "served main.go" "$c/v9.9.9/go-release/notices/main.go" && grep -qx "notices sh=$c/v9.9.9/go-release/notices.sh cache=$c/npm" "$W/log"'
+
+run RACE=true
+check "RACE=true runs the race check here too" 'grep -q "RACE=true " "$W/log"'
 
 echo "== uses the cache"
 rm -rf "$W/pub/v9.9.9"

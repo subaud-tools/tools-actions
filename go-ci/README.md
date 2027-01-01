@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subaud-tools/tools-actions/go-ci@v0.34.0
+      - uses: subaud-tools/tools-actions/go-ci@v0.35.0
 ```
 
 ## Filling the build cache without testing
@@ -34,7 +34,10 @@ newest patch of the minor `go.mod` names ([`setup-go`](../setup-go/README.md)).
 Offline, it uses the last version it found and says so. It sets `GOTOOLCHAIN`
 to that version, so Go fetches it once; a `GOTOOLCHAIN` you set yourself is
 kept. Every repo's justfile
-calls it through one standard recipe, so `just verify` and CI cannot disagree:
+calls it through one standard recipe. One thing differs from CI: it runs
+without `-race`, which about doubles the work and which CI runs on every pull
+request. So a data race shows in the pull request, not before the push;
+`RACE=true just gate` looks for it here:
 
 ```just
 # The family Go gate, at the tools-actions version ci.yml pins (same as CI).
