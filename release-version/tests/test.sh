@@ -94,6 +94,9 @@ for next in 1.2.3 1.2.2 1.1.9 0.9.9; do
   refused "dispatch, next $next: not newer than VERSION" "$next is not newer than 1.2.3"
 done
 
+REMOTE_TAGS="v1.2.4" run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG= NEXT=1.2.4; rc=$?
+refused "dispatch, next 1.2.4 already released: fails" "1.2.4 is already released"
+
 for next in v1.2.4 1.3 1.2.4-rc.1 1.2.08 "1.2.4 x" latest; do
   run MODE=version-file EVENT=workflow_dispatch DISPATCH_TAG= NEXT="$next"; rc=$?
   refused "dispatch, next '$next': not a plain version" "is not a plain X.Y.Z"

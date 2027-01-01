@@ -58,6 +58,7 @@ case "${MODE:-}" in
           [[ "$next" =~ $plain ]] || die "next '$next' is not a plain X.Y.Z"
           [[ "$base" =~ $plain ]] || die "$vf '$base' is not a plain X.Y.Z, so next cannot be compared with it"
           newer "$next" "$base" || die "next $next is not newer than $base, the version in $vf"
+          if released "v$next"; then die "next $next is already released: give a newer one"; fi
         elif released "v$base"; then
           die "$base is already released, and a pre-release of it would be older: give next, the version this one leads to"
         fi
