@@ -30,6 +30,10 @@ inputs:
     description: "go build -tags value."
     required: false
     default: ""
+  darwin-run:
+    description: 'Lines of "./dir TestA TestB": in that package with *_darwin*.go files, run only those tests before signing. Every other such package runs whole.'
+    required: false
+    default: ""
   setup-go:
     description: "Install the newest patch of go.mod's Go (set false if the caller already did)."
     required: false
@@ -148,6 +152,7 @@ runs:
       shell: bash
       env:
         BUILD_TAGS: ${{ inputs.build-tags }}
+        DARWIN_RUN: ${{ inputs.darwin-run }}
       run: bash "$GITHUB_ACTION_PATH/darwin-tests.sh"
     - name: Write the third-party notices
       shell: bash
