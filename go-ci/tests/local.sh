@@ -66,6 +66,30 @@ check "fetches that version's notices check, and the gate runs it" 'c="$W/cache/
 run RACE=true
 check "RACE=true runs the race check here too" 'grep -q "RACE=true " "$W/log"'
 
+echo "== one full gate at a time"
+# The first gate holds the turn until $W/go is there, and leaves a program running.
+cp "$W/cache/tools-actions/v9.9.9/go-ci/ci.sh" "$W/ci.keep"
+cat > "$W/cache/tools-actions/v9.9.9/go-ci/ci.sh" <<'GATE'
+#!/usr/bin/env bash
+echo "start $NAME" >> "$ORDER"
+[ "$NAME" != first ] || { sleep 60 >/dev/null 2>&1 & echo $! > "$ORDER.left"; until [ -e "$ORDER.go" ]; do sleep 0.05; done; }
+echo "end $NAME" >> "$ORDER"
+GATE
+export ORDER="$W/order"; : > "$ORDER"
+until_() { for _ in $(seq 200); do eval "$1" && return 0; sleep 0.05; done; return 1; }
+cp -R "$repo" "$W/repo2"
+turn() { ( cd "$1" && shift && exec env -u GOTOOLCHAIN -u RACE PATH="$W/bin:$PATH" TOOLS_ACTIONS_BASE="file://$W/pub" XDG_CACHE_HOME="$W/cache" "$@" bash "$A/local.sh" ) > "$W/$2.log" 2>&1; }
+turn "$repo" NAME=first & first=$!
+until_ 'grep -q "start first" "$ORDER"'
+turn "$W/repo2" NAME=second & second=$!
+until_ 'grep -q waiting "$W/NAME=second.log"'
+check "a second one waits, and says for which folder" 'grep -q "waiting for the gate in $repo," "$W/NAME=second.log" && ! grep -q "start second" "$ORDER"'
+turn "$W/repo2" NAME=some PACKAGES=./x & some=$!
+check "one for some packages doesn't wait" 'until_ "grep -q \"end some\" \"$ORDER\"" && ! grep -q "end first" "$ORDER"'
+touch "$ORDER.go"; wait "$first"; until_ 'grep -q "end second" "$ORDER"'
+check "then it runs, though the first left a program running" '[ "$(grep -v some "$ORDER" | tr "\n" " ")" = "start first end first start second end second " ] && kill -0 "$(cat "$ORDER.left")"'
+wait "$second" "$some"; kill "$(cat "$ORDER.left")"; cp "$W/ci.keep" "$W/cache/tools-actions/v9.9.9/go-ci/ci.sh"
+
 echo "== uses the cache"
 rm -rf "$W/pub/v9.9.9"
 run; rc=$?
