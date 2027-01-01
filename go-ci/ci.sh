@@ -16,8 +16,13 @@
 #      SKILL_CHECK_DIR (default: the skill-check beside this script's directory),
 #      NOTICES_SH (default: go-release/notices.sh beside this script's directory),
 #      NOTICES_CACHE (its npm downloads),
-#      SKILL_CHECK_CACHE (skill-check's npm install; see skill-check/run.sh).
+#      SKILL_CHECK_CACHE (skill-check's npm install; see skill-check/run.sh),
+#      TEST_LIMIT_SECS (the most seconds the tests may take together; empty: no limit).
 set -euo pipefail
+test_limit="${TEST_LIMIT_SECS:-}"
+# First: a limit that isn't a number would never limit anything.
+[ -z "$test_limit" ] || [[ "$test_limit" =~ ^[1-9][0-9]*$ ]] || {
+  echo "::error::go-ci: the test limit must be a whole number of seconds above zero, not '$test_limit'"; exit 1; }
 skill_check="${SKILL_CHECK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/skill-check}"
 notices_sh="${NOTICES_SH:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/go-release/notices.sh}"
 # Versions are stamped through -ldflags, never by Go's VCS stamping, which
@@ -100,16 +105,31 @@ race=(); [ "${RACE:-true}" = true ] && race=(-race)
 # GO_CI_SLOW_SECS lowers the threshold for go-ci's own tests only.
 timeout_secs=600
 slow_secs="${GO_CI_SLOW_SECS:-$((timeout_secs * 4 / 5))}"
-# slow <name> <secs>: the warning, when secs is over the threshold.
+# The seconds of every package and group, added up in milliseconds.
+test_ms=0
+# slow <name> <secs>: adds secs to the sum, and warns when over the threshold.
 slow() {
-  [[ "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v s="$2" -v t="$slow_secs" 'BEGIN { exit !(s > t) }' || return 0
+  [[ "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 0
+  test_ms="$(awk -v a="$test_ms" -v s="$2" 'BEGIN { printf "%.0f", a + s * 1000 }')"
+  awk -v s="$2" -v t="$slow_secs" 'BEGIN { exit !(s > t) }' || return 0
   echo "::warning::go-ci: $1 took ${2%%.*}s of the ${timeout_secs}s test timeout"
 }
-# warn_slow <go test log>: each package's "ok|FAIL<tab><pkg><tab><secs>s" line.
+# test_time: prints the sum, rounded up to a second; fails when over the limit.
+# It is the tests' own time: building them isn't in it.
+test_time() {
+  local n=$(((test_ms + 999) / 1000))
+  if [ -z "$test_limit" ]; then echo "go-ci: the tests took ${n}s"; return 0; fi
+  if [ "$n" -gt "$test_limit" ]; then
+    echo "::error::go-ci: the tests took ${n}s, over the limit of ${test_limit}s: clear some out first"; return 1
+  fi
+  echo "go-ci: the tests took ${n}s, within the limit of ${test_limit}s"
+}
+# warn_slow <go test log>: each package's "ok|FAIL<tab><pkg><tab><secs>s" line
+# (the secs can have " [no tests to run]" after them).
 warn_slow() {
   while IFS=$'\t' read -r st p s _; do
     st="${st%% *}"
-    if [ "$st" = ok ] || [ "$st" = FAIL ]; then slow "$p" "${s%s}"; fi
+    if [ "$st" = ok ] || [ "$st" = FAIL ]; then slow "$p" "${s%%s*}"; fi
   done < "$1"
 }
 gtmp=""
@@ -124,8 +144,9 @@ elif [ ! -f go-test-groups.txt ]; then
   # shellcheck disable=SC2086
   go test -count=1 ${race[@]+"${race[@]}"} $pkgs 2>&1 | tee "$tlog" || trc=$?
   warn_slow "$tlog"; rm -f "$tlog"
-  [ "$trc" -eq 0 ] || exit "$trc"
   end
+  test_time || [ "$trc" -ne 0 ] || trc=1
+  [ "$trc" -eq 0 ] || exit "$trc"
 else
   # go-test-groups.txt: a package too slow for Go's 600s per-package limit runs
   # as groups of its test files, side by side, each group its own process (a
@@ -252,6 +273,7 @@ else
     slow "$label" "$secs"
     [ "$rc" = 0 ] || { echo "::error::go-ci: test group $label failed (exit $rc)"; failed=1; }
   done
+  test_time || failed=1
   [ "$failed" -eq 0 ] || exit 1
 fi
 
