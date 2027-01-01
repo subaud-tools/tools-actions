@@ -19,6 +19,9 @@
 #    (RACE=false): it about doubles the work, and CI runs it whenever it tests
 #    a tree. RACE=true runs it here too; for code that only runs on a Mac that
 #    is the only place, as CI's gate is on Linux.
+# 6. Take turns: one full gate runs at a time on a machine, and the next waits
+#    before its first step, so no time limit of go test's runs meanwhile. A
+#    gate for some packages (PACKAGES) doesn't wait.
 #
 # Env: TOOLS_ACTIONS_BASE (default https://raw.githubusercontent.com/subaud-tools/tools-actions),
 #      GOLANGCI_DL_BASE (default https://github.com/golangci/golangci-lint/releases/download),
@@ -91,6 +94,21 @@ if [ -z "${GOTOOLCHAIN:-}" ]; then
 fi
 
 echo "go-ci local: tools-actions $ver, golangci-lint ${want:-as installed}, $GOTOOLCHAIN"
-RACE="${RACE:-false}" FAMILY_CONFIG="$dir/golangci.yml" SKILL_CHECK_DIR="$cache/$ver/skill-check" \
-  NOTICES_SH="$cache/$ver/go-release/notices.sh" NOTICES_CACHE="$cache/npm" \
-  SKILL_CHECK_CACHE="$cache/$ver/skill-check/npm" exec bash "$dir/ci.sh"
+gate=(env RACE="${RACE:-false}" FAMILY_CONFIG="$dir/golangci.yml" SKILL_CHECK_DIR="$cache/$ver/skill-check"
+  NOTICES_SH="$cache/$ver/go-release/notices.sh" NOTICES_CACHE="$cache/npm"
+  SKILL_CHECK_CACHE="$cache/$ver/skill-check/npm" bash "$dir/ci.sh")
+[ "${PACKAGES:-./...}" = ./... ] || exec "${gate[@]}" # a few packages take no turn
+
+# One full gate at a time on a machine: side by side they slow each other past
+# go test's time limit. The system's lock is held by the lockf (Linux: flock)
+# process around the gate, so it is free as soon as that ends, however it ends.
+# flock's -o, as lockf always does, keeps it from what the gate starts: a
+# server a test leaves behind doesn't hold the turn. Stop a gate with Ctrl-C or
+# by its process group: killing only that process leaves the gate running.
+turn="$cache/gate.turn"
+if command -v lockf >/dev/null 2>&1; then lock=(lockf -k -s); now=(-t 0); busy=75; else lock=(flock -o); now=(-n); busy=1; fi
+rc=0; "${lock[@]}" "${now[@]}" "$turn" true || rc=$?
+[ "$rc" -ne "$busy" ] ||
+  echo "go-ci local: waiting for the gate in $(cat "$turn.holder" 2>/dev/null || echo "another folder"), which has this machine's turn"
+# shellcheck disable=SC2016  # expanded by the bash that has the turn
+exec "${lock[@]}" "$turn" bash -c 'printf "%s\n" "$PWD" > "$0"; exec "$@"' "$turn.holder" "${gate[@]}"

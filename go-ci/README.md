@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subaud-tools/tools-actions/go-ci@v0.37.0
+      - uses: subaud-tools/tools-actions/go-ci@v0.38.0
 ```
 
 ## Filling the build cache without testing
@@ -51,6 +51,15 @@ gate:
     [ -f "$f" ] || { mkdir -p "$(dirname "$f")"; curl -fsSL "https://raw.githubusercontent.com/subaud-tools/tools-actions/$v/go-ci/local.sh" -o "$f"; }
     bash "$f"
 ```
+
+One full gate runs at a time on a machine, whatever repo it is for: side by
+side they slow each other past Go's 600 seconds. The next one waits before its
+first step and names the folder whose gate has the turn. The turn is a lock of
+the system's (`lockf` on a Mac, `flock` on Linux), so it is free as soon as
+that gate ends. Stop one with Ctrl-C or by its process group: killing only the
+`lockf` process frees the turn while the gate goes on. A gate for some packages (`PACKAGES=./x just
+gate`) and a plain `go test` don't wait. A `git push` opens its connection
+before the pre-push hook runs, so give a push that may wait a longer time limit.
 
 ## Test groups
 
