@@ -274,7 +274,19 @@ run "$W/g" GO_CI_SLOW_SECS=1; rc=$?
 check "a group over the threshold warns, naming its package and group" '[ $rc -eq 0 ] && grep -Eq "^::warning::go-ci: p: slow took [0-9]+s of the 600s test timeout$" "$W/log" && ! grep -q "p: fast took" "$W/log" || { grep warning "$W/log"; false; }'
 run "$W/g"; rc=$?
 check "a group under 480s does not warn" '[ $rc -eq 0 ] && ! grep -q "::warning::" "$W/log"'
+
+echo "== a limit on the time the tests take (TEST_LIMIT_SECS)"
+run "$W/g" TEST_LIMIT_SECS=1; rc=$?
+check "with groups, tests over the limit fail the gate" '[ $rc -ne 0 ] && grep -Eq "^::error::go-ci: the tests took [0-9]+s, over the limit of 1s: clear some out first$" "$W/log" || { tail -5 "$W/log"; false; }'
 unset MARK
+mkmod "$W/m" "$clean"
+printf 'package main\n\nimport (\n\t"testing"\n\t"time"\n)\n\nfunc TestSleeps(_ *testing.T) { time.Sleep(2 * time.Second) }\n' > "$W/m/cmd/x/x_test.go"
+run "$W/m" TEST_LIMIT_SECS=1; rc=$?
+check "tests over the limit fail the gate, with their time and the limit" '[ $rc -ne 0 ] && grep -Eq "^::error::go-ci: the tests took [0-9]+s, over the limit of 1s: clear some out first$" "$W/log" || { tail -5 "$W/log"; false; }'
+run "$W/m" TEST_LIMIT_SECS=30; rc=$?
+check "tests under the limit pass, and their time and the limit are printed" '[ $rc -eq 0 ] && grep -Eq "^go-ci: the tests took [0-9]+s, within the limit of 30s$" "$W/log" || { tail -5 "$W/log"; false; }'
+run "$W/m"; rc=$?
+check "with no limit the same tests pass, and their time is printed" '[ $rc -eq 0 ] && grep -Eq "^go-ci: the tests took [0-9]+s$" "$W/log" || { tail -5 "$W/log"; false; }'
 
 # The gate deletes only the scratch dirs it made: with no groups file, a gtmp
 # in the caller's environment is left alone.

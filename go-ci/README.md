@@ -104,6 +104,19 @@ fails the step: `::warning::go-ci: <package> took <N>s of the 600s test
 timeout` (for a group, `serve: agents and sessions` in place of the package).
 The fix is to split the package into groups here, not to raise `-timeout`.
 
+## A limit on test time
+
+With `test-limit: "90"` the gate fails when the tests take more than 90
+seconds: `::error::go-ci: the tests took 104s, over the limit of 90s: clear
+some out first`. It keeps a small set of tests small. The time is the sum of
+the seconds `go test` reports for each package, and of each group's where the
+repo has [groups](#test-groups), rounded up to a second. Packages that run side
+by side each count in full, and building the tests doesn't count. Every run
+that tests prints the sum (`go-ci: the tests took 62s`), so read it from a few
+runs before you choose a limit. Without the input there is no limit; one that
+isn't a whole number above zero fails the gate. `local.sh` sets none: the limit
+is for GitHub's runners, and your machine's times differ.
+
 ## Skills
 
 The skills step reads every tracked `SKILL.md` as pi does (pi's front-matter
@@ -127,4 +140,4 @@ verify` runs the same check as CI.
   module otherwise report each other's findings). Set `GOLANGCI_LINT_CACHE` to
   override.
 
-Inputs: `packages` (default `./...`), `race`, `targets`, `lint`, `build-only`, `setup-go`, `go-version-file`.
+Inputs: `packages` (default `./...`), `race`, `targets`, `lint`, `test-limit`, `build-only`, `setup-go`, `go-version-file`.
