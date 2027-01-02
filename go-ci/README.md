@@ -61,6 +61,27 @@ that gate ends. Stop one with Ctrl-C or by its process group: killing only the
 gate`) and a plain `go test` don't wait. A `git push` opens its connection
 before the pre-push hook runs, so give a push that may wait a longer time limit.
 
+## Verify before connecting
+
+Use both entry points from the same pinned version of tools-actions:
+
+- `bash go-ci/push.sh push REMOTE LOCAL_BRANCH REMOTE_BRANCH` takes a remote
+  and two unqualified branch names. It runs the chosen commit's `just verify`
+  in a temporary detached worktree, without `PACKAGES`, `TARGETS`, `BUILD_ONLY`
+  or `SKIP_LINT`. Preparation, the queue, local race policy and extra checks
+  still come from that checkout. Failure, interruption or a changed branch tip
+  stops the attempt before connecting. Otherwise it runs `git push --set-upstream`
+  for that branch pair and returns Git's status. Retry with the same command:
+  every attempt verifies afresh.
+- `bash go-ci/push.sh check` belongs in the pre-push hook. Forward Git's update
+  lines intact on stdin and propagate the exit status. Missing input (including
+  an up-to-date push), malformed lines or any non-deleted branch tip that does
+  not match `TOOLS_VERIFIED_COMMIT` fail the whole push. The command sets that
+  full ID only for its Git child; it guards against mistakes, not deliberate
+  bypass. A match exits zero without running verification. Deletions, tags and
+  other non-branch refs need no match; keep the caller's existing policies for
+  them. A tag or deletion never exempts another update.
+
 ## Test groups
 
 Go stops one package's tests at 600 seconds (`go test`'s default timeout). A
