@@ -54,28 +54,34 @@ run "$W/m"; rc=$?
 check "a page bundle no list names fails the gate, by name" '[ $rc -ne 0 ] && grep -q "::error::.*web/package-lock.json has dependencies" "$W/log"'
 
 echo "== everything only for a release"
-# A repo of two commits, the second changing what it is given; the gate with no
-# setting of its own, and a go that says what it was asked.
+# The gate with no setting of its own, and a go that says what it was asked.
 REALGO="$(command -v go)"; mkdir -p "$W/gobin"
 printf '#!/usr/bin/env bash\necho "go $* [$GOOS/$GOARCH]" >> "%s"\n[ "$1" = test ] && { echo "ok"; exit 0; }\nexec "%s" "$@"\n' "$W/go-calls" "$REALGO" > "$W/gobin/go"; chmod +x "$W/gobin/go"
 auto() { : > "$W/go-calls"; ( cd "$W/v" && env -u FULL -u RACE -u TARGETS PATH="$W/gobin:$PATH" FAMILY_CONFIG="$A/golangci.yml" "$@" bash "$A/ci.sh" ) > "$W/log" 2>&1; }
 g() { git -C "$W/v" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null "$@"; }
 built() { grep -vE 'notices' "$W/go-calls" | grep -oE '^go build .*\[.*\]' | sed -E 's/.*\[(.*)\]/\1/' | tr '\n' ' '; }
-mkmod "$W/v" "$clean"; git -C "$W/v" init -q; mkdir -p "$W/v/cmd/x"; echo 1.0.0 > "$W/v/VERSION"; echo 1.0.0 > "$W/v/cmd/x/VERSION"
+every='grep -q "^go test .*-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 " ] && grep -q "third-party notices" "$W/log"'
+small='grep -q "^go test" "$W/go-calls" && ! grep -q -- "-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 " ] && ! grep -q "third-party notices" "$W/log"'
+git init -q --bare "$W/v.git"; mkmod "$W/v" "$clean"; git -C "$W/v" init -q; g remote add origin "$W/v.git"
 g add -A; g commit -qm one
 auto; rc=$?
-check "no parent commit to compare with: everything" '[ $rc -eq 0 ] && grep -q "^go test .*-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 " ] && grep -q "third-party notices" "$W/log"'
-echo hi > "$W/v/README.md"; g add -A; g commit -qm two
+check "no VERSION file: everything" "[ $rc -eq 0 ] && $every"
+echo 1.0.0 > "$W/v/VERSION"; g add -A; g commit -qm two
+auto
+check "a version not released yet: everything" "$every"
+g tag v1.0.0-rc.1; g tag v1.0.00; g push -q origin v1.0.0-rc.1 v1.0.00; g tag v1.0.0
+auto
+check "its trial version, or a tag only here, is no release" "$every"
+g push -q origin v1.0.0
 auto; rc=$?
-check "no VERSION changed: no race check, a Mac build, no notices" '[ $rc -eq 0 ] && grep -q "^go test" "$W/go-calls" && ! grep -q -- "-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 " ] && ! grep -q "third-party notices" "$W/log"'
+check "a released version: no race check, a Mac build, no notices" "[ $rc -eq 0 ] && $small"
 auto RACE=true TARGETS=linux/arm64
 check "what the caller sets wins" 'grep -q "^go test .*-race" "$W/go-calls" && [ "$(built)" = "linux/arm64 " ]'
 auto FULL=true
-check "full asks for everything" 'grep -q "^go test .*-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 " ]'
-for f in VERSION cmd/x/VERSION; do
-  echo "1.0.$RANDOM" > "$W/v/$f"; g commit -qam "$f"; auto
-  check "$f changed: everything" 'grep -q "^go test .*-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 " ] && grep -q "third-party notices" "$W/log"'
-done
+check "full asks for everything" "$every"
+g remote set-url origin "$W/gone.git"; auto
+check "an origin that can't be asked: everything" "$every"
+g remote set-url origin "$W/v.git"; echo 1.1.0 > "$W/v/VERSION"
 auto BUILD_ONLY=true
 check "the cache is built as a pull request builds, also after a release" '! grep -q -- "-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 " ]'
 auto FULL=yes; rc=$?

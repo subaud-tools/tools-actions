@@ -4,9 +4,9 @@ description: >-
   skill-check), gofmt, go vet, golangci-lint (pinned,
   checksum-verified; config verified before use), go test (a package
   listed in the repo's go-test-groups.txt runs as groups of its test files
-  side by side), and a CGO_ENABLED=0 build. A change to a VERSION file also gets
-  the race check, a build for each release target and the third-party notices;
-  check out with fetch-depth 2, or every change does. Uses the repo's own
+  side by side), and a CGO_ENABLED=0 build. Until the version in VERSION is released (its
+  tag is on origin), a change also gets the race check, a build for each
+  release target and the third-party notices. Uses the repo's own
   .golangci.yml when it has one, else the family default shipped with this
   action. The calling job must check out the tree.
 
@@ -16,7 +16,7 @@ inputs:
     required: false
     default: "./..."
   full:
-    description: "Run everything a release needs. Empty: when a VERSION file differs from the parent commit, or the checkout has no parent commit (fetch-depth 1)."
+    description: "Run everything a release needs. Empty: unless origin has the tag v<VERSION>, so nothing is released."
     required: false
     default: ""
   race:

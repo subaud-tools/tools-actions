@@ -16,16 +16,14 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
       - uses: subaud-tools/tools-actions/go-ci@v0.43.0
 ```
 
 ## What a change gets
 
-A change that leaves every `VERSION` file alone releases nothing. It gets the steps that find faults: skills, format, vet, lint, every test, and a build for a Mac (the tests build Linux). A change to a `VERSION` file, at the root or below, also gets the race check, a build for each system, and the third-party notices.
+While the version in `VERSION` is already released (origin has the tag `v<VERSION>`), merging releases nothing. The change gets the steps that find faults: skills, format, vet, lint, every test, and a build for a Mac (the tests build Linux). A version that isn't released yet also gets the race check, a build for each system, and the third-party notices. That is the pull request that raises `VERSION`, and any after it until the release is out: one that failed is released by the next merge.
 
-The gate compares with the parent commit, which for a pull request is its base: check out with `fetch-depth: 2`. With no parent commit to compare with, everything runs. `full: "true"` or `"false"` says it outright, and `race` or `targets`, when set, win. A repo that releases by tag and has no `VERSION` file never gets the rest by itself: set what it needs.
+Everything also runs in a repo with no `VERSION` file, and when origin can't be asked. `full: "true"` or `"false"` says it outright, and `race` or `targets`, when set, win.
 
 ## Filling the build cache without testing
 

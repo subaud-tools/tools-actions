@@ -8,11 +8,12 @@
 # release would write for each program in cmd/ (go-release/notices.sh), so what
 # would stop the release stops the pull request.
 #
-# A change that leaves every VERSION file alone releases nothing, and gets what
-# finds faults: no race check, one build (a Mac's; the tests build this
-# system's) and no notices. One that changes a VERSION file gets everything, and
-# so does a tree whose parent commit isn't there to compare with. FULL says it
-# outright; RACE and TARGETS, when set, win over both.
+# While the version in VERSION is released already (origin has its tag), merging
+# releases nothing, and the change gets what finds faults: no race check, one
+# build (a Mac's; the tests build this system's) and no notices. A version not
+# released yet gets everything, also in the change after a release that failed,
+# and so does a repo with no VERSION file, or an origin that can't be asked. FULL
+# says it outright; RACE and TARGETS, when set, win over both.
 #
 # BUILD_ONLY=true fills the build cache instead: go vet, the test programs
 # compiled and linked but not run, and the cross-builds. No other step.
@@ -48,10 +49,10 @@ full="${FULL:-}"
 if [ "${BUILD_ONLY:-false}" = true ]; then
   full="${full:-false}" # the cache is for pull requests
 elif [ -z "$full" ]; then
-  # HEAD^1 is what the change goes into: CI tests a pull request merged into its
-  # base. git's exit is 0 for no difference; anything else means everything.
+  # The same question release-version asks before it releases. Any doubt means
+  # everything.
   full=true
-  if git diff --quiet HEAD^1 HEAD -- ':(glob)**/VERSION' 2>/dev/null; then full=false; fi
+  if [ -s VERSION ] && git ls-remote --exit-code origin "refs/tags/v$(tr -d '[:space:]' < VERSION)" >/dev/null 2>&1; then full=false; fi
 fi
 case "$full" in true|false) ;; *) echo "::error::go-ci: full is true or false, not '$full'"; exit 1 ;; esac
 if [ "$full" = true ]; then
