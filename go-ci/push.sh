@@ -100,7 +100,9 @@ push_ref() {
         echo "$source moved during verification. Use just $command again." >&2
         exit 1
     fi
-    # The hook checks Git's actual choice in case the ref moves again.
+    # Keep the exact annotation even if the tag name moves after the check.
+    # Branches need their name for upstream tracking; the hook checks the ID.
+    if [[ $command == push-tag ]]; then source=$oid; fi
     TOOLS_VERIFIED_COMMIT=$commit git push --no-follow-tags "$@" -- "$remote" "$source:$destination"
 }
 
