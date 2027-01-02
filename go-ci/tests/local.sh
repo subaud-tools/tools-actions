@@ -179,8 +179,5 @@ run; rc=$?
 check "no go.mod fails and says so" '[ $rc -ne 0 ] && grep -q "go.mod" "$W/log"'
 gomod 'go 1.26.3'
 
-echo "== verify before connecting"
-if bash "$HERE/push.sh" > "$W/log" 2>&1; then ok "verified push"; else fail "verified push"; fi
-
 echo; echo "passed $pass, failed $failn"
 [ "$failn" -eq 0 ]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the family Go gate locally, at exactly the tools-actions version this
-# repo's CI pins, so `just verify` (and the pre-push hook) and CI check
+# repo's CI pins, so `just verify` and CI check
 # the same things but for the race check (5 below). Every repo's justfile calls
 # this through one standard recipe.
 #
