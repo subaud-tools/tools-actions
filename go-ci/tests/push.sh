@@ -22,6 +22,7 @@ pwd > "$root/checkout"
 touch generated
 case ${mode:-} in
   fail) echo extra >> "$root/events"; exit 7 ;;
+  retag) git update-ref refs/tags/scratch/v2 HEAD ;;
   move) git update-ref refs/heads/topic HEAD^ ;;
 esac
 echo "verified $(git rev-parse HEAD) $(cat file)" >> "$root/events"
@@ -53,7 +54,11 @@ export PACKAGES=x TARGETS=x BUILD_ONLY=true SKIP_LINT=true
 verified="verified $tip committed"
 attempt() {
     local status=0
-    mode=$1 bash "$helper" push target topic published || status=$?
+    if [[ $# == 2 ]]; then
+        mode=$1 bash "$helper" push-tag target "$2" || status=$?
+    else
+        mode=$1 bash "$helper" push target topic published || status=$?
+    fi
     [[ -s $root/checkout && ! -e $(cat "$root/checkout") && $(git worktree list | wc -l) -eq 1 ]] || exit 1
     [[ $(git branch --show-current) == caller && $(git show :file) == staged && $(cat file) == dirty ]] || exit 1
     if [[ $1 == success ]]; then [[ $status == 0 ]] || exit 1; else [[ $status != 0 ]] || exit 1; fi
@@ -75,13 +80,34 @@ reject() {
 }
 reject git push target caller
 reject env TOOLS_VERIFIED_COMMIT="$tip" git push target topic:ok caller:wrong :published topic:refs/tags/v1
-# A tag and deletion need no pass by themselves.
-zero=${tip//?/0}
-bash "$helper" check <<UPDATES
-HEAD $tip refs/tags/v1 $zero
-(delete) $zero refs/heads/published $tip
-UPDATES
+git tag v1 topic
+git tag -a scratch/v2 -m release topic
+for tag in scratch/v2 v1; do
+    reject git push target "refs/tags/$tag"
+    grep -q 'just push-tag' "$root/log"
+done
+reject env TOOLS_VERIFIED_COMMIT="$(git rev-parse HEAD)" git push target :published refs/tags/scratch/v2
 if bash "$helper" check < /dev/null 2> "$root/log"; then exit 1; fi
 grep -q 'Git supplied no updates' "$root/log"
 reject bash "$helper" check <<< 'broken'
+
+: > "$root/events"
+git tag blob HEAD:file
+if bash "$helper" push-tag target blob; then exit 1; fi
+attempt fail v1; events extra
+annotation=$(git rev-parse refs/tags/scratch/v2)
+attempt retag scratch/v2; events extra "$verified"
+git update-ref refs/tags/scratch/v2 "$annotation"
+git config push.followTags true
+tracking=$(git config --get-regexp '^branch\.')
+for tag in v1 scratch/v2; do
+    : > "$root/events"
+    object=$(git rev-parse "refs/tags/$tag")
+    attempt success "$tag"; events "$verified" start checked updated
+    [[ $(git -C ../remote rev-parse "refs/tags/$tag") == "$object" ]]
+    [[ $(git config --get-regexp '^branch\.') == "$tracking" ]]
+done
+: > "$root/events"
+git push target :published; events start checked updated
+[[ $(remote) != *refs/heads/published* ]]
 echo '  PASS verified push'

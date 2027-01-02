@@ -3,8 +3,13 @@
 set -euo pipefail
 
 reject() {
-    echo 'Missing, malformed or unverified push update. Use just push.' >&2
+    echo 'Missing, malformed or unverified push update. Use just push for branches or just push-tag for tags.' >&2
     exit 1
+}
+
+tag_commit() {
+    # The hook already has a push connection. Never fetch missing objects here.
+    GIT_NO_LAZY_FETCH=1 git rev-parse --verify "$1^{commit}"
 }
 
 check_updates() {
@@ -25,25 +30,26 @@ check_updates() {
         fi
         [[ $source != '(delete)' ]] || reject
         case $destination in
-            refs/tags/*) continue ;;
-            refs/heads/*) [[ $oid == "${TOOLS_VERIFIED_COMMIT:-}" ]] || reject ;;
+            refs/tags/*) oid=$(tag_commit "$oid") || reject ;;
+            refs/heads/*) ;;
             *) continue ;; # Other namespaces are the caller's policy.
         esac
+        [[ $oid == "${TOOLS_VERIFIED_COMMIT:-}" ]] || reject
     done
     # A partial final line is not a complete Git update.
     [[ -z $line ]] || reject
     if [[ $seen != true ]]; then
-        echo 'Git supplied no updates. Check whether the branch is up to date or needs a fast-forward before using just push.' >&2
+        echo 'Git supplied no updates. Compare local and remote refs before retrying just push or just push-tag.' >&2
         exit 1
     fi
 }
 
-branch_ref() {
-    case $1 in
-        refs/*|-*) echo "Expected an unqualified branch name: $1" >&2; exit 1 ;;
+qualified_ref() {
+    case $2 in
+        refs/*|-*) echo "Expected an unqualified name: $2" >&2; exit 1 ;;
     esac
-    git check-ref-format "refs/heads/$1" || exit 1
-    printf 'refs/heads/%s\n' "$1"
+    git check-ref-format "refs/$1/$2" || exit 1
+    printf 'refs/%s/%s\n' "$1" "$2"
 }
 
 cleanup() {
@@ -53,11 +59,21 @@ cleanup() {
     rm -rf "$scratch"
 }
 
-push_branch() {
-    local remote=$1 source destination commit
-    source=$(branch_ref "$2")
-    destination=$(branch_ref "$3")
-    commit=$(git show-ref --verify --hash "$source")
+push_ref() {
+    local command=$1 remote=$2 source destination oid commit
+    if [[ $command == push-tag ]]; then
+        source=$(qualified_ref tags "$3")
+        destination=$source
+        oid=$(git show-ref --verify --hash "$source")
+        commit=$(tag_commit "$oid")
+        set --
+    else
+        source=$(qualified_ref heads "$3")
+        destination=$(qualified_ref heads "$4")
+        oid=$(git show-ref --verify --hash "$source")
+        commit=$oid
+        set -- --set-upstream
+    fi
     unset TOOLS_VERIFIED_COMMIT
 
     scratch=$(mktemp -d)
@@ -80,19 +96,21 @@ push_branch() {
     cleanup
     trap - EXIT HUP INT TERM
 
-    if [[ $(git show-ref --verify --hash "$source") != "$commit" ]]; then
-        echo "$source moved during verification. Use just push again." >&2
+    if [[ $(git show-ref --verify --hash "$source") != "$oid" ]]; then
+        echo "$source moved during verification. Use just $command again." >&2
         exit 1
     fi
-    # The hook checks Git's actual choice in case the branch moves again.
-    TOOLS_VERIFIED_COMMIT=$commit git push --no-follow-tags --set-upstream -- "$remote" "$source:$destination"
+    # Keep the exact annotation even if the tag name moves after the check.
+    # Branches need their name for upstream tracking; the hook checks the ID.
+    if [[ $command == push-tag ]]; then source=$oid; fi
+    TOOLS_VERIFIED_COMMIT=$commit git push --no-follow-tags "$@" -- "$remote" "$source:$destination"
 }
 
-if [[ $# == 4 && $1 == push ]]; then
-    push_branch "$2" "$3" "$4"
+if [[ ( $# == 4 && $1 == push ) || ( $# == 3 && $1 == push-tag ) ]]; then
+    push_ref "$@"
 elif [[ $# == 1 && $1 == check ]]; then
     check_updates
 else
-    echo 'Usage: push.sh push REMOTE LOCAL_BRANCH REMOTE_BRANCH | push.sh check' >&2
+    echo 'Usage: push.sh push REMOTE LOCAL_BRANCH REMOTE_BRANCH | push.sh push-tag REMOTE TAG | push.sh check' >&2
     exit 2
 fi
