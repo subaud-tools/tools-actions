@@ -63,28 +63,35 @@ before the pre-push hook runs, so give a push that may wait a longer time limit.
 
 ## Verify before connecting
 
-Use both entry points from the same pinned version of tools-actions:
+Only repositories that opt in by installing the hook use this policy. Pin the
+commands and hook to the same version of tools-actions.
 
-- `bash go-ci/push.sh push REMOTE LOCAL_BRANCH REMOTE_BRANCH` takes a remote
-  and two unqualified branch names. It runs the chosen commit's `just verify`
-  in a temporary detached worktree, without `PACKAGES`, `TARGETS`, `BUILD_ONLY`
-  or `SKIP_LINT`. It clears inherited `JUST_*` options and removes the
-  temporary lint cache unless you supplied your own cache path.
-  Preparation, the queue, local race policy and extra checks
-  still come from that checkout. Failure, interruption or a changed branch tip
-  stops the attempt before connecting. Otherwise it runs `git push --set-upstream`
-  for that branch pair with automatic tag following off and returns Git's status. Retry with the same command:
-  every attempt verifies afresh. This command does not force-push rewritten
-  history. If Git supplies no updates, compare the local and remote tips
-  before retrying: the remote may already have the commit.
-- `bash go-ci/push.sh check` belongs in the pre-push hook. Forward Git's update
-  lines intact on stdin and propagate the exit status. Missing input (including
-  an up-to-date push), malformed lines or any non-deleted branch tip that does
-  not match `TOOLS_VERIFIED_COMMIT` fail the whole push. The command sets that
-  full ID only for its Git child; it guards against mistakes, not deliberate
-  bypass. A match exits zero without running verification. Deletions, tags and
-  other non-branch refs need no match; keep the caller's existing policies for
-  them. A tag or deletion never exempts another update.
+- `bash go-ci/push.sh push REMOTE LOCAL_BRANCH REMOTE_BRANCH` takes two
+  unqualified branch names and pushes with `--set-upstream`.
+- `bash go-ci/push.sh push-tag REMOTE TAG` takes an existing unqualified tag
+  name (for example, `scratch/v1.2.3`). It verifies the commit behind a
+  lightweight or annotated tag and pushes the original tag to the same name
+  without changing branch tracking. Tags that don't name a commit fail locally.
+- Use ordinary `git push` for deletions. They require no project tests and
+  don't change existing permissions or approval requirements.
+
+Both commands run the chosen commit's `just verify` in a temporary detached
+worktree without `PACKAGES`, `TARGETS`, `BUILD_ONLY` or `SKIP_LINT`. They clear
+inherited `JUST_*` options and remove the temporary lint cache unless you
+supplied your own cache path. Preparation, the queue, local race policy and
+extra checks still come from that checkout. Failure, interruption or a changed
+branch tip or tag object stops the attempt before connecting. Neither command
+forces updates or follows additional tags. Both return Git's status and verify
+afresh on retry.
+
+In the pre-push hook, forward Git's update lines intact on stdin to
+`bash go-ci/push.sh check` and propagate its exit status. Each outgoing branch
+ID and each commit peeled from an outgoing tag ID must match
+`TOOLS_VERIFIED_COMMIT`, set only for that Git invocation. A mismatch rejects
+the entire push, even alongside a deletion. Other ref namespaces remain the
+caller's policy. The hook runs no project tests. It guards against mistakes,
+not deliberate bypass. Malformed or missing input fails too: if Git supplies no
+updates, compare local and remote refs before retrying.
 
 ## Test groups
 
