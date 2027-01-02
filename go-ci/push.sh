@@ -31,7 +31,11 @@ check_updates() {
         esac
     done
     # A partial final line is not a complete Git update.
-    [[ $seen == true && -z $line ]] || reject
+    [[ -z $line ]] || reject
+    if [[ $seen != true ]]; then
+        echo 'Git supplied no updates. Check whether the branch is up to date or needs a fast-forward before using just push.' >&2
+        exit 1
+    fi
 }
 
 branch_ref() {
@@ -65,7 +69,12 @@ push_branch() {
     git worktree add --detach "$checkout" "$commit"
     (
         cd "$checkout"
+        # Git commands in the recipe must use the detached checkout's index and HEAD.
+        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX
         unset PACKAGES TARGETS BUILD_ONLY SKIP_LINT
+        # Inherited just options can skip recipes or select another checkout.
+        for option in "${!JUST_@}"; do unset "$option"; done
+        export GOLANGCI_LINT_CACHE="${GOLANGCI_LINT_CACHE:-$scratch/lint}"
         just verify
     )
     cleanup
@@ -76,7 +85,7 @@ push_branch() {
         exit 1
     fi
     # The hook checks Git's actual choice in case the branch moves again.
-    TOOLS_VERIFIED_COMMIT=$commit git push --set-upstream -- "$remote" "$source:$destination"
+    TOOLS_VERIFIED_COMMIT=$commit git push --no-follow-tags --set-upstream -- "$remote" "$source:$destination"
 }
 
 if [[ $# == 4 && $1 == push ]]; then

@@ -68,11 +68,15 @@ Use both entry points from the same pinned version of tools-actions:
 - `bash go-ci/push.sh push REMOTE LOCAL_BRANCH REMOTE_BRANCH` takes a remote
   and two unqualified branch names. It runs the chosen commit's `just verify`
   in a temporary detached worktree, without `PACKAGES`, `TARGETS`, `BUILD_ONLY`
-  or `SKIP_LINT`. Preparation, the queue, local race policy and extra checks
+  or `SKIP_LINT`. It clears inherited `JUST_*` options and removes the
+  temporary lint cache unless you supplied your own cache path.
+  Preparation, the queue, local race policy and extra checks
   still come from that checkout. Failure, interruption or a changed branch tip
   stops the attempt before connecting. Otherwise it runs `git push --set-upstream`
-  for that branch pair and returns Git's status. Retry with the same command:
-  every attempt verifies afresh.
+  for that branch pair with automatic tag following off and returns Git's status. Retry with the same command:
+  every attempt verifies afresh. This command does not force-push rewritten
+  history. If Git supplies no updates, compare the local and remote tips
+  before retrying: the remote may already have the commit.
 - `bash go-ci/push.sh check` belongs in the pre-push hook. Forward Git's update
   lines intact on stdin and propagate the exit status. Missing input (including
   an up-to-date push), malformed lines or any non-deleted branch tip that does
