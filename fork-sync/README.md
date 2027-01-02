@@ -82,7 +82,7 @@ jobs:
   sync:
     runs-on: ubuntu-26.04
     steps:
-      - uses: subaud-tools/tools-actions/fork-sync@v0.42.0
+      - uses: subaud-tools/tools-actions/fork-sync@v0.43.0
         with:
           upstream_repo: "example-org/widget"
           upstream_branch: "main"

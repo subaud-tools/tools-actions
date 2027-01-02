@@ -6,9 +6,9 @@ The `.tools` family Go gate, one step for every Go repo:
 2. `gofmt` (ignores `node_modules`, `.worktrees`, `vendor`)
 3. `go vet`
 4. `golangci-lint` v2.14.0 (pinned in [`golangci-lint.lock`](golangci-lint.lock), checksum-verified). `config verify` runs first, because a config golangci-lint cannot parse falls back silently and lints nothing. The repo's `.golangci.yml` wins; otherwise the family default ([`golangci.yml`](golangci.yml): the standard linters).
-5. `go test -count=1 -race`: every test runs on every gate. Without `-count=1`, a warm build cache (setup-go's in CI, yours locally) lets Go replay a passing package's earlier result as `(cached)`, and the required check stops running those tests. A package listed in the repo's [`go-test-groups.txt`](#test-groups) runs as groups side by side instead.
-6. `CGO_ENABLED=0 go build` for darwin/linux × arm64/amd64
-7. third-party notices: what [`go-release`](../go-release/README.md#third-party-notices) would write for each program in `cmd/`, so a dependency with no license, one we may not ship, or a page bundle missing from `third-party.json` fails the pull request, not the release. A repo with no program in `cmd/` skips it. It downloads the npm packages of embedded page bundles.
+5. `go test -count=1`, with `-race` [for a release](#what-a-change-gets): every test runs on every gate. Without `-count=1`, a warm build cache (setup-go's in CI, yours locally) lets Go replay a passing package's earlier result as `(cached)`, and the required check stops running those tests. A package listed in the repo's [`go-test-groups.txt`](#test-groups) runs as groups side by side instead.
+6. `CGO_ENABLED=0 go build` for darwin/arm64, and [for a release](#what-a-change-gets) darwin/linux × arm64/amd64
+7. third-party notices, [for a release](#what-a-change-gets): what [`go-release`](../go-release/README.md#third-party-notices) would write for each program in `cmd/`, so a dependency with no license, one we may not ship, or a page bundle missing from `third-party.json` fails the release's pull request, not the release. A repo with no program in `cmd/` skips it. It downloads the npm packages of embedded page bundles.
 
 ```yaml
 jobs:
@@ -16,12 +16,18 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subaud-tools/tools-actions/go-ci@v0.42.0
+      - uses: subaud-tools/tools-actions/go-ci@v0.43.0
 ```
+
+## What a change gets
+
+While the version in `VERSION` is already released (origin has the tag `v<VERSION>`), merging releases nothing. The change gets the steps that find faults: skills, format, vet, lint, every test, and a build for a Mac (the tests build Linux). A version that isn't released yet also gets the race check, a build for each system, and the third-party notices. That is the pull request that raises `VERSION`, and any after it until the release is out: one that failed is released by the next merge.
+
+Everything also runs in a repo with no `VERSION` file, and when origin can't be asked. `full: "true"` or `"false"` says it outright, and `race` or `targets`, when set, win.
 
 ## Filling the build cache without testing
 
-With `build-only: "true"` the step runs `go vet`, compiles and links every test program without running it, and cross-builds. It runs no test, no lint and no other check. It is for a job that skips code [`tested-tree`](../tested-tree/README.md) says already passed, when `actions/setup-go` found no cache: that action saves whatever is on disk at the end of the job, so a job that built nothing would save an almost empty cache for every later pull request.
+With `build-only: "true"` the step runs `go vet`, compiles and links every test program without running it, and builds as a pull request's gate does. It runs no test, no lint and no other check. It is for a job that skips code [`tested-tree`](../tested-tree/README.md) says already passed, when `actions/setup-go` found no cache: that action saves whatever is on disk at the end of the job, so a job that built nothing would save an almost empty cache for every later pull request.
 
 ## The same gate locally
 
@@ -35,11 +41,11 @@ Offline, it uses the last version it found and says so. It sets `GOTOOLCHAIN`
 to that version, so Go fetches it once; a `GOTOOLCHAIN` you set yourself is
 kept. Every repo's justfile
 calls it through one standard recipe. One thing differs from CI: it runs
-without `-race`, which about doubles the work and which CI runs whenever it
-tests a tree. So a data race shows in the pull request, not before the push.
-Code that only runs on a Mac (`*_darwin.go`) CI's Linux gate never runs: after
-changing such code to do things side by side, look for races yourself.
-`RACE=true just gate` looks for it here:
+what a change that releases nothing gets, whatever changed. `FULL=true just
+gate` adds the other builds and the notices. Code that only runs on a Mac
+(`*_darwin.go`) CI's Linux gate never runs: after changing such code to do
+things side by side, look for races yourself.
+`RACE=true just gate` looks for them here:
 
 ```just
 # The family Go gate, at the tools-actions version ci.yml pins (same as CI).
@@ -140,4 +146,4 @@ verify` runs the same check as CI.
   module otherwise report each other's findings). Set `GOLANGCI_LINT_CACHE` to
   override.
 
-Inputs: `packages` (default `./...`), `race`, `targets`, `lint`, `test-limit`, `build-only`, `setup-go`, `go-version-file`.
+Inputs: `packages` (default `./...`), `full`, `race`, `targets`, `lint`, `test-limit`, `build-only`, `setup-go`, `go-version-file`.
