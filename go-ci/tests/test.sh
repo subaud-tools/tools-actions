@@ -30,7 +30,7 @@ mkmod() {
   printf 'module example.com/x\n\ngo 1.22\n' > "$1/go.mod"
   printf '%s\n' "$2" > "$1/cmd/x/main.go"
 }
-run() { ( cd "$1" && env TARGETS="linux/amd64 darwin/arm64" RACE=false FAMILY_CONFIG="$A/golangci.yml" "${@:2}" bash "$A/ci.sh" ) > "$W/log" 2>&1; }
+run() { ( cd "$1" && env FULL=true TARGETS="linux/amd64 darwin/arm64" RACE=false FAMILY_CONFIG="$A/golangci.yml" "${@:2}" bash "$A/ci.sh" ) > "$W/log" 2>&1; }
 
 clean='package main
 
@@ -52,6 +52,34 @@ check "checks the notices of each program in cmd/" 'grep -q "notices/x_darwin_ar
 mkdir -p "$W/m/web"; echo '{"packages":{"node_modules/y":{"version":"1.0.0"}}}' > "$W/m/web/package-lock.json"
 run "$W/m"; rc=$?
 check "a page bundle no list names fails the gate, by name" '[ $rc -ne 0 ] && grep -q "::error::.*web/package-lock.json has dependencies" "$W/log"'
+
+echo "== everything only for a release"
+# A repo of two commits, the second changing what it is given; the gate with no
+# setting of its own, and a go that says what it was asked.
+REALGO="$(command -v go)"; mkdir -p "$W/gobin"
+printf '#!/usr/bin/env bash\necho "go $* [$GOOS/$GOARCH]" >> "%s"\n[ "$1" = test ] && { echo "ok"; exit 0; }\nexec "%s" "$@"\n' "$W/go-calls" "$REALGO" > "$W/gobin/go"; chmod +x "$W/gobin/go"
+auto() { : > "$W/go-calls"; ( cd "$W/v" && env -u FULL -u RACE -u TARGETS PATH="$W/gobin:$PATH" FAMILY_CONFIG="$A/golangci.yml" "$@" bash "$A/ci.sh" ) > "$W/log" 2>&1; }
+g() { git -C "$W/v" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null "$@"; }
+built() { grep -vE 'notices' "$W/go-calls" | grep -oE '^go build .*\[.*\]' | sed -E 's/.*\[(.*)\]/\1/' | tr '\n' ' '; }
+mkmod "$W/v" "$clean"; git -C "$W/v" init -q; mkdir -p "$W/v/cmd/x"; echo 1.0.0 > "$W/v/VERSION"; echo 1.0.0 > "$W/v/cmd/x/VERSION"
+g add -A; g commit -qm one
+auto; rc=$?
+check "no parent commit to compare with: everything" '[ $rc -eq 0 ] && grep -q "^go test .*-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 " ] && grep -q "third-party notices" "$W/log"'
+echo hi > "$W/v/README.md"; g add -A; g commit -qm two
+auto; rc=$?
+check "no VERSION changed: no race check, a Mac build, no notices" '[ $rc -eq 0 ] && grep -q "^go test" "$W/go-calls" && ! grep -q -- "-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 " ] && ! grep -q "third-party notices" "$W/log"'
+auto RACE=true TARGETS=linux/arm64
+check "what the caller sets wins" 'grep -q "^go test .*-race" "$W/go-calls" && [ "$(built)" = "linux/arm64 " ]'
+auto FULL=true
+check "full asks for everything" 'grep -q "^go test .*-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 " ]'
+for f in VERSION cmd/x/VERSION; do
+  echo "1.0.$RANDOM" > "$W/v/$f"; g commit -qam "$f"; auto
+  check "$f changed: everything" 'grep -q "^go test .*-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 " ] && grep -q "third-party notices" "$W/log"'
+done
+auto BUILD_ONLY=true
+check "the cache is built as a pull request builds, also after a release" '! grep -q -- "-race" "$W/go-calls" && [ "$(built)" = "darwin/arm64 " ]'
+auto FULL=yes; rc=$?
+check "full is true or false" '[ $rc -ne 0 ] && grep -q "::error::.*full" "$W/log"'
 
 echo "== the repo's own config wins"
 mkmod "$W/m" "$clean"; printf 'version: "2"\n' > "$W/m/.golangci.yml"; : > "$W/lint-calls"

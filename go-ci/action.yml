@@ -2,9 +2,11 @@ name: Go CI
 description: >-
   The .tools family Go gate: skills (every tracked SKILL.md loads in pi, via
   skill-check), gofmt, go vet, golangci-lint (pinned,
-  checksum-verified; config verified before use), go test -race (a package
+  checksum-verified; config verified before use), go test (a package
   listed in the repo's go-test-groups.txt runs as groups of its test files
-  side by side), and a CGO_ENABLED=0 build for each release target. Uses the repo's own
+  side by side), and a CGO_ENABLED=0 build. A change to a VERSION file also gets
+  the race check, a build for each release target and the third-party notices;
+  check out with fetch-depth 2, or every change does. Uses the repo's own
   .golangci.yml when it has one, else the family default shipped with this
   action. The calling job must check out the tree.
 
@@ -13,14 +15,18 @@ inputs:
     description: "Package patterns for vet, lint, test and build."
     required: false
     default: "./..."
+  full:
+    description: "Run everything a release needs. Empty: when a VERSION file differs from the parent commit, or the checkout has no parent commit (fetch-depth 1)."
+    required: false
+    default: ""
   race:
-    description: "Run go test with -race."
+    description: "Run go test with -race. Empty: when everything runs (full)."
     required: false
-    default: "true"
+    default: ""
   targets:
-    description: "GOOS/GOARCH pairs to cross-build."
+    description: "GOOS/GOARCH pairs to cross-build. Empty: all four when everything runs (full), else darwin/arm64."
     required: false
-    default: "darwin/arm64 darwin/amd64 linux/amd64 linux/arm64"
+    default: ""
   lint:
     description: 'Run golangci-lint. "false" only while a repo is fixing its first findings.'
     required: false
@@ -84,6 +90,7 @@ runs:
       shell: bash
       env:
         PACKAGES: ${{ inputs.packages }}
+        FULL: ${{ inputs.full }}
         RACE: ${{ inputs.race }}
         BUILD_ONLY: ${{ inputs.build-only }}
         TEST_LIMIT_SECS: ${{ inputs.test-limit }}

@@ -18,7 +18,8 @@
 # 5. Run the gate with the settings CI uses, but without the race check
 #    (RACE=false): it about doubles the work, and CI runs it whenever it tests
 #    a tree. RACE=true runs it here too; for code that only runs on a Mac that
-#    is the only place, as CI's gate is on Linux.
+#    is the only place, as CI's gate is on Linux. FULL=true adds what a
+#    release's pull request gets: each system's build and the notices.
 # 6. Take turns: one full gate runs at a time on a machine, and the next waits
 #    before its first step, so no time limit of go test's runs meanwhile. A
 #    gate for some packages (PACKAGES) doesn't wait.
@@ -26,7 +27,7 @@
 # Env: TOOLS_ACTIONS_BASE (default https://raw.githubusercontent.com/subaud-tools/tools-actions),
 #      GOLANGCI_DL_BASE (default https://github.com/golangci/golangci-lint/releases/download),
 #      GO_DL_JSON (default https://go.dev/dl/?mode=json&include=all), GOTOOLCHAIN (kept if set),
-#      XDG_CACHE_HOME, and ci.sh's own RACE / TARGETS / PACKAGES / SKIP_LINT.
+#      XDG_CACHE_HOME, and ci.sh's own FULL / RACE / TARGETS / PACKAGES / SKIP_LINT.
 #      SKILL_CHECK_DIR and SKILL_CHECK_CACHE are set to the fetched skill-check.
 set -euo pipefail
 die() { echo "go-ci local: $*" >&2; exit 2; }
@@ -97,7 +98,7 @@ echo "go-ci local: tools-actions $ver, golangci-lint ${want:-as installed}, $GOT
 # As in CI, nobody is there to answer: from a terminal, a test that asks a
 # question would wait for it until go test's time limit.
 exec < /dev/null
-gate=(env TEST_LIMIT_SECS= RACE="${RACE:-false}" FAMILY_CONFIG="$dir/golangci.yml" SKILL_CHECK_DIR="$cache/$ver/skill-check"
+gate=(env TEST_LIMIT_SECS= FULL="${FULL:-false}" RACE="${RACE:-false}" FAMILY_CONFIG="$dir/golangci.yml" SKILL_CHECK_DIR="$cache/$ver/skill-check"
   NOTICES_SH="$cache/$ver/go-release/notices.sh" NOTICES_CACHE="$cache/npm"
   SKILL_CHECK_CACHE="$cache/$ver/skill-check/npm" bash "$dir/ci.sh")
 [ "${PACKAGES:-./...}" = ./... ] || exec "${gate[@]}" # a few packages take no turn

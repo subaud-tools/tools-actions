@@ -8,10 +8,16 @@
 # release would write for each program in cmd/ (go-release/notices.sh), so what
 # would stop the release stops the pull request.
 #
+# A change that leaves every VERSION file alone releases nothing, and gets what
+# finds faults: no race check, one build (a Mac's; the tests build this
+# system's) and no notices. One that changes a VERSION file gets everything, and
+# so does a tree whose parent commit isn't there to compare with. FULL says it
+# outright; RACE and TARGETS, when set, win over both.
+#
 # BUILD_ONLY=true fills the build cache instead: go vet, the test programs
 # compiled and linked but not run, and the cross-builds. No other step.
 #
-# Env: BUILD_ONLY (true|false), PACKAGES (default ./..., minus anything under node_modules), RACE (true|false), TARGETS, FAMILY_CONFIG
+# Env: BUILD_ONLY (true|false), FULL (true|false; empty: as above), PACKAGES (default ./..., minus anything under node_modules), RACE (true|false), TARGETS, FAMILY_CONFIG
 #      (used when the repo has no .golangci.yml/.golangci.yaml), SKIP_LINT,
 #      SKILL_CHECK_DIR (default: the skill-check beside this script's directory),
 #      NOTICES_SH (default: go-release/notices.sh beside this script's directory),
@@ -37,6 +43,23 @@ if [ "$pkgs" = ./... ]; then
   listed="$(go list -e -f '{{.Dir}}' ./...)"
   pkgs="$(printf '%s\n' "$listed" | grep -v '/node_modules/' | sed "s#^$PWD\$#.#; s#^$PWD/#./#" || true)"
   [ -n "$pkgs" ] || { echo "::error::go-ci: no Go packages found"; exit 1; }
+fi
+full="${FULL:-}"
+if [ "${BUILD_ONLY:-false}" = true ]; then
+  full="${full:-false}" # the cache is for pull requests
+elif [ -z "$full" ]; then
+  # HEAD^1 is what the change goes into: CI tests a pull request merged into its
+  # base. git's exit is 0 for no difference; anything else means everything.
+  full=true
+  if git diff --quiet HEAD^1 HEAD -- ':(glob)**/VERSION' 2>/dev/null; then full=false; fi
+fi
+case "$full" in true|false) ;; *) echo "::error::go-ci: full is true or false, not '$full'"; exit 1 ;; esac
+if [ "$full" = true ]; then
+  race_on="${RACE:-true}" targets="${TARGETS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64}"
+  echo "go-ci: everything, as for a release"
+else
+  race_on="${RACE:-false}" targets="${TARGETS:-darwin/arm64}"
+  echo "go-ci: nothing is released: the tests without the race check unless asked for, a build for $targets, no notices"
 fi
 step() { echo "::group::$1"; }
 end() { echo "::endgroup::"; }
@@ -94,7 +117,7 @@ if [ "$build_only" != true ] && [ "${SKIP_LINT:-false}" != true ]; then
 fi
 
 step "go test"
-race=(); [ "${RACE:-true}" = true ] && race=(-race)
+race=(); [ "$race_on" = true ] && race=(-race)
 # -count=1: a required gate must run every test. A warm build cache (setup-go's,
 # or yours locally) enables Go's test-result cache, which replays a passing
 # package's earlier result as "(cached)" instead of running its tests.
@@ -285,7 +308,7 @@ out="$(mktemp -d)"; trap 'rm -rf "$out" ${gtmp:+"$gtmp"}' EXIT
 # nothing, so it is cross-built all the same.
 # shellcheck disable=SC2086
 if [ -n "$(go list -f '{{if eq .Name "main"}}main{{end}}' $pkgs)" ]; then outflag=(-o "$out/"); else outflag=(); fi
-for target in ${TARGETS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64}; do
+for target in $targets; do
   echo "build $target"
   # shellcheck disable=SC2086
   CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build ${outflag[@]+"${outflag[@]}"} $pkgs
@@ -293,6 +316,8 @@ done
 end
 
 if [ "$build_only" = true ]; then echo "go-ci: built, nothing tested"; exit 0; fi
+
+if [ "$full" != true ]; then echo "go-ci: all checks passed"; exit 0; fi
 
 step "third-party notices"
 programs=""
@@ -304,7 +329,7 @@ if [ -d cmd ]; then
 fi
 if [ -n "$programs" ]; then
   [ -f "$notices_sh" ] || { echo "::error::go-ci: no notices.sh at $notices_sh"; exit 1; }
-  BINARIES="$programs" VERSION=0 TARGETS="${TARGETS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64}" \
+  BINARIES="$programs" VERSION=0 TARGETS="$targets" \
     NOTICES_OUT="$out/notices" bash "$notices_sh"
 else
   echo "go-ci: no program in cmd/, no notices to check"
